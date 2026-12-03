@@ -2,6 +2,8 @@ name: Release
 
 # Creating a GitHub Release (tag vX.Y.Z) publishes the images of the services the plugins run as (GHCR, amd64 + arm64):
 #   ghcr.io/lbdudc/linea-flamapy   ghcr.io/lbdudc/linea-agents   ghcr.io/lbdudc/linea-mcp
+# Docker Hub too: variable DOCKERHUB_ENABLED=true, secrets DOCKERHUB_USERNAME / DOCKERHUB_TOKEN (namespace: DOCKERHUB_NAMESPACE,
+# default rotkiv93).
 # and @lbdudc/linea-plugin-mcp on npm (trusted publishing, no token: the trusted publisher of the package is lbdudc/linea-plugins + release.yml).
 # The package version is the tag's.
 
@@ -14,6 +16,9 @@ permissions:
   packages: write
   id-token: write
 
+env:
+  DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || 'rotkiv93' }}
+
 jobs:
   image:
     runs-on: ubuntu-latest
@@ -22,10 +27,13 @@ jobs:
         include:
           - name: linea-flamapy
             context: analytics-plugin/service
+            description: 'LINEA analytics plugin: feature model analysis with flamapy'
           - name: linea-agents
             context: agents-plugin/service/server
+            description: 'LINEA agents plugin: AI agents for software product lines'
           - name: linea-mcp
             context: mcp-plugin
+            description: 'LINEA MCP plugin: use a product line from an AI client'
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
@@ -35,10 +43,17 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/login-action@v3
+        if: ${{ vars.DOCKERHUB_ENABLED == 'true' }}
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/lbdudc/${{ matrix.name }}
+          images: |
+            ghcr.io/lbdudc/${{ matrix.name }}
+            ${{ vars.DOCKERHUB_ENABLED == 'true' && format('{0}/{1}', env.DOCKERHUB_NAMESPACE, matrix.name) || '' }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -52,6 +67,17 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,scope=${{ matrix.name }},mode=max
+      # the token needs "Read, Write, Delete" for this one; a failure here does not undo the push
+      - name: Docker Hub overview
+        if: ${{ vars.DOCKERHUB_ENABLED == 'true' }}
+        continue-on-error: true
+        uses: peter-evans/dockerhub-description@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ${{ env.DOCKERHUB_NAMESPACE }}/${{ matrix.name }}
+          short-description: ${{ matrix.description }}
+          readme-filepath: dockerhub/${{ matrix.name }}.md
 
   npm-mcp:
     runs-on: ubuntu-latest
