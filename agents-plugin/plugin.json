@@ -7,9 +7,9 @@
   },
   "version": "1.0.0",
   "description": {
-    "en": "The AI agents of LINEA (sync resolver, line health, evolution), in LINEA's own pages under Agents. Their service has its own database and no login of its own: people sign in to LINEA.",
-    "es": "Los agentes de IA de LINEA (resolutor de sync, salud de la línea, evolución), en las propias páginas de LINEA bajo Agentes. Su servicio tiene base de datos propia y ningún login propio: la gente entra en LINEA.",
-    "gl": "Os axentes de IA de LINEA (resolutor de sync, saúde da liña, evolución), nas propias páxinas de LINEA baixo Axentes. O seu servizo ten base de datos propia e ningún login propio: a xente entra en LINEA."
+    "en": "Four AI agents that keep the line and its products in step, on issues: the Harvester (products → line), the Product updater (line → products), the SPL evolver and the Product evolver. A person decides in each issue. Their service has its own database and no login of its own: people sign in to LINEA.",
+    "es": "Cuatro agentes de IA que mantienen al día la línea y sus productos, sobre issues: el Harvester (productos → línea), el Product updater (línea → productos), el SPL evolver y el Product evolver. Una persona decide en cada issue. Su servicio tiene base de datos propia y ningún login propio: la gente entra en LINEA.",
+    "gl": "Catro axentes de IA que manteñen ao día a liña e os seus produtos, sobre issues: o Harvester (produtos → liña), o Product updater (liña → produtos), o SPL evolver e o Product evolver. Unha persoa decide en cada issue. O seu servizo ten base de datos propia e ningún login propio: a xente entra en LINEA."
   },
   "icon": "pi-sparkles",
   "requires": {
@@ -51,5 +51,17 @@
       }
     }
   },
-  "serviceKey": "serviceKey"
+  "service": {
+    "compose": "service/deploy/docker-compose.yml",
+    "project": "linea-agents",
+    "env": {
+      "LINEA_API_URL": "${LINEA_INTERNAL_URL}",
+      "BOT_USER": "${BOT_USER:-}",
+      "FLAMAPY_API_URL": "${FLAMAPY_API_URL:-}",
+      "EVENT_WEBHOOK_SECRET": "${EVENT_WEBHOOK_SECRET:-}",
+      "MONGO_URL": "${AGENTS_MONGO_URL:-}",
+      "AGENTS_PORT": "${AGENTS_PORT:-}",
+      "AGENTS_BACKGROUND_TRIGGERS": "${AGENTS_BACKGROUND_TRIGGERS:-}"
+    }
+  }
 }

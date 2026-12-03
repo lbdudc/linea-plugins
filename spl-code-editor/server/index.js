@@ -6,6 +6,8 @@ import { annotateRange, delimitersFor, featureNames, lineaModelNames, parseAnnot
 const bad = (message, status = 400) => Object.assign(new Error(message), { status });
 const ID = /^[\w-]{1,64}$/;
 const REF = /^(?!-)[\w./@~^-]{1,255}$/;
+const EDITABLE_KINDS = ['plain', 'project'];
+const MAX_MODEL_CHARS = 2 * 1024 * 1024;
 const safePath = (path) => typeof path === 'string' && path && path.length <= 1024 && !path.startsWith('/') && !path.split('/').includes('..') && !path.includes('\0');
 
 export default {
@@ -26,9 +28,18 @@ export default {
       const lineId = req.params.id;
       if (!ID.test(lineId)) throw bad('Not a line id');
       const line = await core.get(auth(req), `/lines/${lineId}?brief=1`);
-      // simple SPLs only: the others have models and modules this editor does not know
-      if ((line.kind ?? 'plain') !== 'plain') throw bad('This editor is for simple SPLs', 409);
+      if (!EDITABLE_KINDS.includes(line.kind ?? 'plain')) throw bad('This editor is for simple SPLs and projects', 409);
       return line;
+    };
+    const overridesOf = (files) => (Array.isArray(files) ? files : []).map((file) => {
+      if (!safePath(file?.path) || !['create', 'update', 'delete'].includes(file?.action)) throw bad('Not a change');
+      return { path: file.path, action: file.action, ...(file.action === 'delete' ? {} : { content: String(file.content ?? '') }) };
+    });
+    const modelsOf = (models) => {
+      if (models === undefined || models === null) return undefined;
+      const entries = typeof models === 'object' && !Array.isArray(models) ? Object.entries(models) : null;
+      if (!entries || entries.length > 50 || !entries.every(([name, text]) => ID.test(name) && typeof text === 'string' && text.length <= MAX_MODEL_CHARS)) throw bad('models must map metamodel names to texts');
+      return Object.fromEntries(entries);
     };
     const refOf = (value, line) => {
       const ref = value || line.defaultBranch || 'main';
@@ -96,10 +107,8 @@ export default {
       const line = await lineOf(req);
       const { features, files } = req.body ?? {};
       if (!Array.isArray(features) || !features.every((f) => typeof f === 'string')) throw bad('features must be a list of names');
-      const overrides = (Array.isArray(files) ? files : []).map((file) => {
-        if (!safePath(file?.path) || !['create', 'update', 'delete'].includes(file?.action)) throw bad('Not a change');
-        return { path: file.path, action: file.action, ...(file.action === 'delete' ? {} : { content: String(file.content ?? '') }) };
-      });
+      const overrides = overridesOf(files);
+      const models = modelsOf(req.body?.models);
       // `include`: paths of the derived product whose content comes back too (the output of one file)
       const include = Array.isArray(req.body?.include) ? req.body.include : [];
       if (include.length > 20 || !include.every(safePath)) throw bad('include must be a short list of paths');
@@ -107,7 +116,23 @@ export default {
       // `spec`: a sample of the product's spec (what the templates see as `data`)
       const spec = req.body?.spec;
       if (spec !== undefined && spec !== null && (typeof spec !== 'object' || Array.isArray(spec) || JSON.stringify(spec).length > 1024 * 1024)) throw bad('spec must be an object');
-      res.json(await core.post(auth(req), `/lines/${req.params.id}/derive-trial`, { features, lineRef: ref, overrides, include, ...(spec ? { spec } : {}), ...(req.body?.zip === true ? { zip: true } : {}) }));
+      res.json(await core.post(auth(req), `/lines/${req.params.id}/derive-trial`, { features, lineRef: ref, overrides, include, ...(spec ? { spec } : {}), ...(models ? { models } : {}), ...(req.body?.zip === true ? { zip: true } : {}) }));
+    }));
+
+    router.get('/lines/:id/models', ...route(async (req, res) => {
+      const line = await lineOf(req);
+      const ref = refOf(req.query.ref, line);
+      res.json({ ref, ...(await core.get(auth(req), `/lines/${req.params.id}/trial-models${queryOf({ ref })}`)) });
+    }));
+
+    router.post('/lines/:id/models/check', ...route(async (req, res) => {
+      const line = await lineOf(req);
+      const { features, files } = req.body ?? {};
+      if (features !== undefined && (!Array.isArray(features) || !features.every((f) => typeof f === 'string'))) throw bad('features must be a list of names');
+      const spec = req.body?.spec;
+      if (spec !== undefined && spec !== null && (typeof spec !== 'object' || Array.isArray(spec) || JSON.stringify(spec).length > 1024 * 1024)) throw bad('spec must be an object');
+      const body = { lineRef: refOf(req.body?.ref, line), overrides: overridesOf(files), features: features ?? [], models: modelsOf(req.body?.models) ?? {}, ...(spec ? { spec } : {}) };
+      res.json(await core.post(auth(req), `/lines/${req.params.id}/trial-models/check`, body));
     }));
 
     // somebody pushed outside the editor: what was indexed of that repository (branch) is stale

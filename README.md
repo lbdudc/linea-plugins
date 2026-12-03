@@ -8,11 +8,12 @@ the catalog (`marketplace.json`), the official plugins, and how to write your ow
 | [`analytics-plugin`](analytics-plugin) | Feature-model analysis with flamapy (figures strip, analysis panel). Runs a service of its own. |
 | [`agents-plugin`](agents-plugin) | AI agents as pages of LINEA. Its service (`agents-plugin/service`) deploys apart and talks to LINEA by REST. |
 | [`spl-code-editor`](spl-code-editor) | The Code tab of simple SPLs: file editor, feature↔code annotations, trial derivation. |
+| [`module-code-editor`](module-code-editor) | The code of a module in the browser: file editor, how the product changes with models of its metamodels, and its code insertion points (CIP). |
 | [`mcp-plugin`](mcp-plugin) | MCP server: use a line of LINEA from an AI client (Claude, Cursor...) over the Model Context Protocol, as the person who connects. A service of its own (`ghcr.io/lbdudc/linea-mcp`, endpoint `/mcp/<line id>`), also as the stdio npm package `@lbdudc/linea-plugin-mcp`. |
 
 **Use them.** The official LINEA images (`ghcr.io/lbdudc/linea-server`, `linea-client`) already carry the plugins of this catalog; an administrator
 switches them on in *Configuration → Plugins*. To use your own folder of plugins, point `PLUGINS_DIR` at it. The services some plugins run as are images too:
-`ghcr.io/lbdudc/linea-flamapy` (analytics; started by `docker-compose.plugins.yml` of LINEA) and `ghcr.io/lbdudc/linea-agents` (agents) and `ghcr.io/lbdudc/linea-mcp` (MCP), published by this repository's *Release* workflow.
+`ghcr.io/lbdudc/linea-flamapy` (analytics; started by LINEA) and `ghcr.io/lbdudc/linea-agents` (agents) and `ghcr.io/lbdudc/linea-mcp` (MCP), published by this repository's *Release* workflow.
 
 **Work on them.** Check out this repository next to a checkout of `lbdudc/linea`, run `npm install` in `linea`, then `./install.sh` here. The plugin tests run with
 LINEA's (`PLUGINS_DIR=$PWD npm test` in `linea`).
@@ -151,9 +152,11 @@ cd ../linea/server && ADMIN_USERS=dev …       # who may switch plugins (git us
 docker compose --env-file <agents env> up -d --build   # here: the analysis service (:8000) and the agents application (:3001); see compose.yml
 ```
 
-LINEA in Docker: `cd linea/deploy && docker compose -f docker-compose.yml -f docker-compose.plugins.yml up -d --build`. Both images are built from the LINEA folder and take `plugins/` with them. Without the second file LINEA runs and the plugins that need a service show as down.
+A plugin that runs a service in Docker says so in its `plugin.json`: `service: { compose, project?, env? }`, a compose file inside the plugin's folder. LINEA runs `docker compose up -d --build --remove-orphans` on it when the plugin is switched on (or **Start service** in the Plugins view) and `stop` when it is switched off; the Plugins view shows the state of its containers (running, starting, degraded, failed, stopped, or *External* when LINEA cannot see Docker but the service answers) and their logs. The plugin's settings reach the compose file under their `env` names, `service.env` adds more (`${NAME:-default}`), and `LINEA_INTERNAL_URL` is where a container reaches LINEA. LINEA's server uses its own Docker CLI when it has one (development), else the plugin runner. LINEA itself never names a plugin's container.
 
-Environment of LINEA that plugins use: `FLAMAPY_API_URL` (analytics), `AGENTS_URL` (where LINEA's server reaches the agents' service), `AGENTS_SERVICE_KEY` (the key LINEA and the agents' service share: the service presents it to LINEA, LINEA to it) and `LINEA_SERVICE_KEYS` (`id:secret,…`, the services that may act for a signed-in person: `agents-plugin:<the same key>`), `EVENT_WEBHOOK_SECRET` (the key the events are signed with), `PLUGINS_DIR` (another folder of plugins).
+LINEA in Docker: the server there has no Docker and no socket, so it asks the **plugin runner** (`linea/deploy/plugin-runner`, a service of LINEA's own compose file under the profile `plugins`), the one container that holds the host's Docker socket. The runner is given a plugin's id (never a path or a command), finds the plugin in this checkout, and runs only `docker compose` on the compose file its `plugin.json` names; LINEA's server and the runner share `PLUGIN_RUNNER_KEY`. Turn it on with `COMPOSE_PROFILES=plugins LINEA_PLUGINS_HOST_DIR=<absolute path of this checkout> LINEA_PLUGIN_RUNNER_URL=http://plugin-runner:7070 docker compose up -d` in `linea/deploy` (the production deploy does it). The services publish their ports on the host and LINEA's server reaches them at `host.docker.internal`. Only the variables a plugin declares reach its containers: its settings (`env`) and `service.env`, which is also where a plugin names the server variables it wants (`"FLAMAPY_PORT": "${FLAMAPY_PORT:-}"`); LINEA's own secrets never do. The Plugins view can start, stop, restart, rebuild and take down (volumes are kept) the whole service or one container, and follows the logs live. Without the runner LINEA runs and the view says Docker is not available (a service run by hand shows as *External*).
+
+For the dev server a plugin that needs variables on it has a `dev.env` (`LINEA_DEV_ENV=<file> npm run dev:up`). LINEA reads `LINEA_SERVICE_KEYS`, `EVENT_WEBHOOK_SECRET` and `PLUGINS_DIR` itself; the rest is the plugins' settings (`FLAMAPY_API_URL`, `AGENTS_URL`, `AGENTS_SERVICE_KEY`...).
 
 ### How the agents have no login
 

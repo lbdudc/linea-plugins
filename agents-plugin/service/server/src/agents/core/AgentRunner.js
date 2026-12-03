@@ -1,4 +1,6 @@
 import { runAs } from '../../linea/actingUser.js';
+import LineSettingsRepository from '../models/LineSettingsRepository.js';
+import { writeIn } from '../definitions/words.js';
 import { Container } from 'typedi';
 import AgentRun from '../models/AgentRun.js';
 import AgentRunRepository from '../models/AgentRunRepository.js';
@@ -11,6 +13,10 @@ import { properties } from '../../model/connectors/properties.js';
 import { runDurableToolLoop } from './toolLoop.js';
 import { createRunQueue } from './runQueue.js';
 import { withTimeout } from './timeout.js';
+import { forRun } from './usage.js';
+import { withModel } from './llm.js';
+import { configAgentOf } from '../models/AgentConfig.js';
+import { allowedModel, profileInstructions } from '../models/profiles.js';
 
 const STEP_TIMEOUTS = () => {
   const t = properties.ai?.stepTimeouts ?? {};
@@ -21,10 +27,6 @@ const STEP_TIMEOUTS = () => {
     // A product regeneration runs the full generate pipeline (download line +
     // product, run the engine, open + merge merge requests) — minutes, not seconds.
     regen: t.regen ?? 600000,
-    // Sandbox test steps run Docker containers per product — per-product timeout
-    // is controlled by properties.playground.testTimeoutMs; this step budget covers
-    // a batch of up to 3 products run in parallel.
-    playground: t.playground ?? 600000,
     // Per-turn budget for durable tool-loop steps. A multi-turn investigation is timed
     // turn by turn (not under the single `llm` budget), so a long but healthy loop is
     // not killed for taking many cheap turns.
@@ -70,10 +72,7 @@ export default class AgentRunner {
 
   // ---- public API -------------------------------------------------------
 
-  // `autonomyMode` — optional explicit mode (manual|semi|automatic) stamped directly
-  // on the run, bypassing the saved policy. Used when the cascade fans autonomy out to
-  // child runs, or when the user sets a per-run mode on the plan-approval card.
-  enqueueNew = async ({ agentType, scope = {}, input = {}, trigger, userId, parentRunId, autonomyMode }) => {
+  enqueueNew = async ({ agentType, scope = {}, input = {}, trigger, userId, parentRunId }) => {
     const def = getAgent(agentType);
     if (!def) throw new Error(`Unknown agent type: ${agentType}`);
 
@@ -94,7 +93,6 @@ export default class AgentRunner {
         createdBy: userId,
         parentRunId,
         status: 'queued',
-        ...(autonomyMode ? { autonomyMode } : {}),
       });
       await run.save();
       emitRun(run);
@@ -144,61 +142,6 @@ export default class AgentRunner {
     return run;
   };
 
-  /**
-   * Re-run a single step. Rewinds the cursor to that step's index, drops the
-   * step doc + everything after it, and re-enqueues the run so the executor
-   * picks it up from that point.
-   *
-   * Allowed statuses:
-   *  - terminal (done / failed / cancelled) — normal retry after a timeout.
-   *  - awaiting_approval — the user wants to redo an earlier step instead of
-   *    deciding the current gate. The pending proposal is dropped along with
-   *    its step so it can be re-created.
-   *
-   * Refused for actively running / awaiting_child / awaiting_external so we
-   * don't race the executor.
-   */
-  rerunStep = async (runId, stepName) => {
-    const run = await this.agentRunRepository.findById(runId);
-    if (!run) throw new Error('Run not found');
-
-    const RERUNNABLE = [...TERMINAL, 'awaiting_approval'];
-    if (!RERUNNABLE.includes(run.status)) {
-      throw new Error(`Cannot rerun a step while the run is ${run.status}. Cancel it first.`);
-    }
-
-    const stepIdx = (run.steps ?? []).findIndex((s) => s.name === stepName);
-    if (stepIdx < 0) throw new Error(`Step "${stepName}" does not exist on this run.`);
-
-    // Reset the target step and drop everything after it. Preserving earlier
-    // step outputs is important — later steps depend on them.
-    run.steps = run.steps.slice(0, stepIdx);
-
-    // Drop proposals that were emitted at or after the rewind point. Anything
-    // decided *before* the rewind point stays — resurrected steps still read
-    // those (e.g. merge-branch reads the plan_approval decision).
-    run.proposals = (run.proposals ?? []).filter((p) => {
-      // Proposals written after this field was added carry the exact step
-      // name that created them — match directly.
-      if (p.stepName) return p.stepName !== stepName;
-      // Older proposals predate `stepName`: fall back to matching the
-      // human-facing "Phase N · Name" string against the step name.
-      const phase = p.body?.phase;
-      if (!phase) return true;
-      return phase.replace(/^Phase\s+\d+\s*·\s*/, '').toLowerCase().replace(/\s+/g, '-') !== stepName;
-    });
-
-    run.cursor = stepIdx;
-    run.status = 'queued';
-    run.error = null;
-    run.markModified('steps');
-    run.markModified('proposals');
-    await run.save();
-    emitRun(run);
-    this.#enqueue(String(run._id));
-    return run;
-  };
-
   cancel = async (runId) => {
     const run = await this.agentRunRepository.findById(runId);
     if (!run || TERMINAL.includes(run.status)) return run;
@@ -227,11 +170,8 @@ export default class AgentRunner {
     return { deleted: true, id: String(run._id) };
   };
 
-  // Record a human decision on a pending proposal, then resume (approve) or
-  // cancel (reject) the run. The single place proposal decisions are written.
-  // `meta` is optional agent-specific metadata (e.g. { overrides: { productId: 'skip' } }
-  // for changeset plan_approval); it is merged into proposal.body.decisionMeta so
-  // subsequent steps can read it via ctx.getProposals().
+  // Record a person's decision on a pending proposal (made in the issue), then resume (approve) or cancel (reject) the run. The
+  // single place proposal decisions are written. `meta`, when given, is kept on the proposal as `body.decisionMeta`.
   decideProposal = async ({ runId, proposalId, decision, meta, userId }) => {
     if (!['approved', 'rejected'].includes(decision)) {
       throw new Error(`Invalid decision: ${decision}`);
@@ -252,18 +192,12 @@ export default class AgentRunner {
     proposal.decidedAt = new Date();
     if (meta && typeof meta === 'object') {
       proposal.body = { ...(proposal.body ?? {}), decisionMeta: meta };
-      // If the plan-approval card included an autonomy selection, stamp it on the run
-      // so the cascade step and ApprovalGate use it for all subsequent decisions.
-      const autonomyDefault = meta.autonomy?.default;
-      if (autonomyDefault && ['manual', 'semi', 'automatic'].includes(autonomyDefault)) {
-        run.autonomyMode = autonomyDefault;
-      }
     }
     run.markModified('proposals');
     await run.save();
 
     const config = await this.#resolveConfig(run.agentType, run.scope ?? {});
-    void this.memoryService.captureDecision({ run, proposal, decision, writeMode: config.memoryWrite });
+    void withModel(config.model, () => this.memoryService.captureDecision({ run, proposal, decision, writeMode: config.memoryWrite }));
 
     return decision === 'approved' ? await this.resume(runId) : await this.cancel(runId);
   };
@@ -294,15 +228,29 @@ export default class AgentRunner {
   // Effective per-scope config for an agent. Best-effort: on any failure return
   // permissive defaults so a config lookup never blocks a run.
   async #resolveConfig(agentType, scope = {}) {
+    let config;
     try {
-      return await this.agentConfigRepository.resolveEffective({
+      config = await this.agentConfigRepository.resolveEffective({
         lineId: scope.lineId ? String(scope.lineId) : null,
         productId: scope.productId ? String(scope.productId) : null,
-        agentType,
+        // the conflict resolver ('sync') is the Product updater's, and is set up as it
+        agentType: configAgentOf(agentType),
       });
     } catch {
-      return { enabled: true, instructions: '', defaultInput: {}, memoryRead: 'product_line', memoryWrite: 'run', triggers: {} };
+      config = { enabled: true, instructions: '', model: null, defaultInput: {}, memoryRead: 'product_line', memoryWrite: 'run', triggers: {} };
     }
+    const settings = Container.get(LineSettingsRepository);
+    const lineId = scope.lineId ? String(scope.lineId) : null;
+    // what the model writes for people is in the line's language (its settings), as the rest of what the agents write
+    const lang = lineId ? await settings.languageOf(lineId) : 'en';
+    // the line's profile (models/AgentProfile.js): what it tells the agents, and the models it allows
+    const profile = lineId ? await settings.profileFor(lineId) : null;
+    // the model: the agent's here (product, then line), else the line's (or its profile's), else the server's (core/models.js); and
+    // only one the profile allows
+    const model = allowedModel(config.model || (lineId ? await settings.modelOf(lineId) : null) || null, profile) || null;
+    // what it is told: the profile's (to every agent, then to this one), then the line's and the product's (AgentConfig), then the language
+    const told = [profileInstructions(profile, configAgentOf(agentType)), config.instructions].map((x) => x?.trim()).filter(Boolean).join('\n\n');
+    return { ...config, model, instructions: `${told}${writeIn(lang)}`.trim() };
   }
 
   // A natural-language description of the run, embedded as the query vector for
@@ -406,7 +354,8 @@ export default class AgentRunner {
           ? 0
           : (stepDef.timeoutMs ?? timeouts[stepDef.kind ?? 'deterministic'] ?? 0);
         outcome = (await withTimeout(
-          stepDef.run(this.#buildContext(run, runMemories, config, stepDoc)),
+          // (what the step spends on the model counts for this run: core/usage.js)
+          forRun(run._id, () => withModel(config.model, () => stepDef.run(this.#buildContext(run, runMemories, config, stepDoc)))),
           timeoutMs,
           stepDef.name
         )) ?? {};
@@ -490,7 +439,7 @@ export default class AgentRunner {
         }
 
         if (gate === 'auto') {
-          void this.memoryService.captureDecision({ run, proposal: proposalDoc, decision: 'auto', writeMode: config.memoryWrite });
+          void withModel(config.model, () => this.memoryService.captureDecision({ run, proposal: proposalDoc, decision: 'auto', writeMode: config.memoryWrite }));
         }
         run.markModified('proposals');
         await run.save();
@@ -507,76 +456,8 @@ export default class AgentRunner {
     run.status = 'done';
     await run.save();
     emitRun(run);
-    void this.memoryService.captureRunOutcome({ run, writeMode: config.memoryWrite });
-    // Harvest completion with an opened MR → auto-open a down-flow ChangeSet so
-    // the new optional feature reaches every product in the family (plan §Phase 0,
-    // "the missing link: up→down loop closer"). Fires after memory capture so the
-    // harvest outcome is already recorded when the changeset plan step runs.
-    if (run.agentType === 'harvest' && run.result?.opened === true) {
-      void this.#triggerHarvestChangeSet(run);
-    }
-    // Changeset that successfully merged its plan branch to main → mark the
-    // linked version as merged so the next created version starts a new epoch.
-    if (run.agentType === 'changeset' && run.input?.versionId) {
-      const mergeStep = (run.steps ?? []).find((s) => s.name === 'merge-branch');
-      const merged = mergeStep?.outputSummary?.merged;
-      if (merged) {
-        try {
-          const { default: ChangesetVersionService } = await import('../changeset/ChangesetVersionService.js');
-          await ChangesetVersionService.get().markMerged(run.input.versionId);
-        } catch (err) {
-          console.warn('[agents] changeset→version markMerged failed:', err?.message ?? err);
-        }
-      }
-    }
+    void withModel(config.model, () => this.memoryService.captureRunOutcome({ run, writeMode: config.memoryWrite }));
     this.#notifyParent(run);
-  }
-
-  // After a harvest run opens a branch+MR on the line repo, open a down-flow
-  // ChangeSet to cascade the new optional feature into every product. Passes the
-  // harvest branch so the changeset plan reads from the branch (not main) and
-  // the merge-branch step can merge it into main. Best-effort.
-  async #triggerHarvestChangeSet(run) {
-    try {
-      const lineId = run.scope?.lineId ? String(run.scope.lineId) : null;
-      if (!lineId) return;
-      // The harvest open-mr step stores the branch in its result.
-      const branch = run.result?.branch ?? null;
-      const userId = run.createdBy ? String(run.createdBy) : null;
-
-      // Register the harvest as a version on the line's tree so the operator
-      // sees it in the version-tree workspace (X+1.1 or 0.1 depending on state).
-      let versionId = null;
-      try {
-        const { default: ChangesetVersionService } = await import('../changeset/ChangesetVersionService.js');
-        const version = await ChangesetVersionService.get().createFromHarvest({
-          lineId, userId, harvestBranch: branch,
-          harvestRunId: String(run._id),
-          featureName:  run.result?.featureName ?? null,
-        });
-        versionId = String(version._id);
-      } catch (err) {
-        console.warn('[agents] harvest→version create failed (continuing without version):', err?.message ?? err);
-      }
-
-      await this.enqueueNew({
-        agentType: 'changeset',
-        scope:     { lineId },
-        input: {
-          origin:  'harvest-accepted',
-          branch,
-          versionId,
-          trigger: {
-            harvestRunId: String(run._id),
-            featureName:  run.result?.featureName ?? null,
-          },
-        },
-        trigger:  { kind: 'parent_run', payload: { harvestRunId: String(run._id) } },
-        userId,
-      });
-    } catch (err) {
-      console.warn('[agents] harvest→changeset trigger failed:', err?.message ?? String(err));
-    }
   }
 
   // Durable multi-turn tool loop. Delegates to the injectable `runDurableToolLoop`
@@ -665,11 +546,8 @@ export default class AgentRunner {
         return null;
       },
       getProposals: () => run.proposals,
-      // Spawn a child run linked back to this run. Generic orchestration primitive
-      // for agents that need to fan out work into awaited sub-runs.
-      // `autonomyMode` is passed explicitly so the cascade can stamp each child with
-      // the per-product or plan-default autonomy mode (manual|semi|automatic).
-      spawnChild: ({ agentType, scope, input, autonomyMode }) =>
+      // Spawn a child run linked back to this run, for agents that fan out work into awaited sub-runs.
+      spawnChild: ({ agentType, scope, input }) =>
         this.enqueueNew({
           agentType,
           scope,
@@ -677,7 +555,6 @@ export default class AgentRunner {
           userId: run.createdBy ? String(run.createdBy) : null,
           trigger: { kind: 'parent_run', payload: { parentRunId: String(run._id) } },
           parentRunId: run._id,
-          ...(autonomyMode ? { autonomyMode } : {}),
         }),
       // Re-enqueue this run after an awaiting_external pause (poller callback).
       // Sets status back to queued so #advance continues from the same step.

@@ -1,12 +1,12 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import Anthropic from '@anthropic-ai/sdk';
-import {
-  getAnthropicApiKey,
-  getAnthropicModel,
-  getAnthropicMaxTokens,
-} from '../../model/connectors/properties.js';
+import { getAnthropicApiKey, getAnthropicMaxTokens } from '../../model/connectors/properties.js';
+import { resolveModel } from './models.js';
+import { createChat } from './openaiChat.js';
+import { record } from './usage.js';
 
 /**
- * Shared LLM access for the agents — the same Anthropic config AIService uses.
+ * Shared LLM access for the agents: the model chosen for the line or agent (`withModel`), Claude or an OpenAI-compatible one.
  * The client is created lazily so this module can be imported (and unit-tested)
  * without an API key present.
  *
@@ -52,15 +52,37 @@ const buildSystem = (system, memories, instructions) => {
   return sys;
 };
 
+/**
+ * Which model the calls made inside `fn` use, however deep: a model id of the catalogue (core/models.js), chosen for the line, the
+ * agent or the product (models/AgentConfig.js). None (or one no longer usable): the server's default.
+ */
+const chosen = new AsyncLocalStorage();
+export const withModel = (id, fn) => (id ? chosen.run({ id }, fn) : fn());
+
+/** The catalogue entry the calls made now use. */
+export const currentModel = () => resolveModel(chosen.getStore()?.id);
+
+// One call to the model, in the Messages shape whatever the provider, and what it spent, counted for the run or line.
+const callModel = async ({ system, messages, tools, maxTokens }) => {
+  const model = currentModel();
+  const room = Math.max(maxTokens ?? getAnthropicMaxTokens(), model.maxTokens ?? 0);
+  const res =
+    model.provider === 'openai'
+      ? await createChat(model, { system, messages, tools, maxTokens: room })
+      : await getClient().messages.create({
+          model: model.model,
+          max_tokens: room,
+          ...(system ? { system } : {}),
+          ...(tools ? { tools } : {}),
+          ...(model.effort ? { output_config: { effort: model.effort } } : {}),
+          messages,
+        });
+  await record(res, model.id);
+  return res;
+};
+
 export const complete = async ({ system, messages, tools, maxTokens, memories, instructions } = {}) => {
-  const sys = buildSystem(system, memories, instructions);
-  const res = await getClient().messages.create({
-    model: getAnthropicModel(),
-    max_tokens: maxTokens ?? getAnthropicMaxTokens(),
-    ...(sys ? { system: sys } : {}),
-    ...(tools ? { tools } : {}),
-    messages,
-  });
+  const res = await callModel({ system: buildSystem(system, memories, instructions), messages, tools, maxTokens });
 
   const text = res.content
     .filter((b) => b.type === 'text')
@@ -82,14 +104,7 @@ export const complete = async ({ system, messages, tools, maxTokens, memories, i
  * the API, shared by the durable runner (`ctx.runToolLoop`) and the in-memory wrapper.
  */
 export const runOneToolTurn = async ({ system, convo, tools, executeTool, maxTokens, memories, instructions } = {}) => {
-  const sys = buildSystem(system, memories, instructions);
-  const res = await getClient().messages.create({
-    model: getAnthropicModel(),
-    max_tokens: maxTokens ?? getAnthropicMaxTokens(),
-    ...(sys ? { system: sys } : {}),
-    ...(tools ? { tools } : {}),
-    messages: convo,
-  });
+  const res = await callModel({ system: buildSystem(system, memories, instructions), messages: convo, tools, maxTokens });
 
   const assistantBlock = { role: 'assistant', content: res.content };
   const toolUses = res.content.filter((b) => b.type === 'tool_use');

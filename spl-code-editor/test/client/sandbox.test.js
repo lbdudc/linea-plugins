@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import TemplateEngine from '../../../../linea/node_modules/spl-js-engine/src/template-engine/template-engine.js'
+import TemplateEngine from 'spl-js-engine/src/template-engine/template-engine.js'
 import { execute } from '../../client/sandbox.js'
 
 const D = ['###<', '>###']

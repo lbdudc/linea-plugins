@@ -14,7 +14,7 @@ import {
 } from '../tools/sync.js';
 import { runSyncResolution, buildResolutionMarkdown, planToToolInput } from '../sync/proposeSync.js';
 import { validateProductFm } from '../sync/syncValidation.js';
-import PlaygroundService from '../playground/PlaygroundService.js';
+import { testFileEdits } from '../sync/productTests.js';
 
 const MAX_FILES = 20;
 const MAX_DIFF_CHARS = 4000;
@@ -262,14 +262,13 @@ const definition = {
           userId: ctx.userId,
           });
 
-        const playground = Container.get(PlaygroundService);
         let currentPlan = resolve.plan;
         // Per-attempt record so the operator can see WHY earlier auto-resolutions
         // failed, not just the final outcome (surfaced on proposal.body.testHistory).
         const history = [];
 
         for (let attempt = 1; attempt <= MAX_TEST_ATTEMPTS; attempt++) {
-          const result = await playground.testFileEdits({
+          const result = await testFileEdits({
             userId: ctx.userId,
             productId: ctx.productId,
             branch,

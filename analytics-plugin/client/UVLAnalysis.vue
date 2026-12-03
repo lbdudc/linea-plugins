@@ -9,14 +9,18 @@
           value="model information"
           :disabled="modelInvalid === 'yes' || loading || metricsLoadingTabs"
         >
-          <i class="pi pi-chart-pie uvla-tab-icon" style="font-size: 14px" aria-hidden="true"></i>{{ $t('labels.model_information') }}
+          {{ $t('labels.model_information') }}
         </Tab>
         <Tab
-          value="sat2"
+          value="features"
           :disabled="modelInvalid === 'yes' || loading || metricsLoadingTabs"
         >
-          <i class="pi pi-microchip uvla-tab-icon" style="font-size: 14px" aria-hidden="true"></i>{{ $t('labels.fm_analysis_tab') }}
+          {{ $t('labels.features_tab') }}
         </Tab>
+        <Tab
+          value="relations"
+          :disabled="modelInvalid === 'yes' || loading || metricsLoadingTabs"
+        >{{ $t('labels.tab_relations') }}</Tab>
       </TabList>
       <div v-if="$slots.actions" class="uvla-tabbar__actions"><slot name="actions" /></div>
       </div>
@@ -54,101 +58,127 @@
             </div>
           </div>
 
-          <div v-else-if="modelInvalid === 'no'" class="fm-info-layout">
+          <div v-else-if="modelInvalid === 'no'" class="uvla-info" :class="{ 'uvla-info--compact': compact }">
 
-            <!-- Distribution card -->
-            <div class="ops-metric-card">
-              <div class="ops-metric-card__label-wrap ops-metric-card__label-wrap--gap-md">
-                <i class="pi pi-chart-pie" style="font-size: 13px; color: var(--p-primary-color)" aria-hidden="true"></i>
-                <span class="ops-metric-card__label">{{ $t('labels.feature_distribution') }}</span>
+            <!-- The report: is the model sound, what it is made of, what to look at -->
+            <section class="uvla-report">
+              <header class="uvla-report__head">
+                <h3 class="uvla-report__verdict" :class="`uvla-report__verdict--${satisfiableState}`">
+                  <i class="pi" :class="satisfiableState === 'yes' ? 'pi-check-circle' : satisfiableState === 'no' ? 'pi-times-circle' : 'pi-minus-circle'" aria-hidden="true"></i>
+                  {{ satisfiableState === 'yes' ? $t('labels.satisfiable') : satisfiableState === 'no' ? $t('labels.unsatisfiable') : $t('labels.not_checked') }}
+                </h3>
+                <div v-if="!compact" class="uvla-solver" role="group" aria-label="Solver">
+                  <button v-for="mode in ['SAT', 'BDD']" :key="mode" type="button" :class="{ 'uvla-solver--on': metricModes2.satisfiable === mode }" :aria-pressed="metricModes2.satisfiable === mode" :disabled="internalMetricLoading.satisfiable || internalMetricLoading.deadFeatures" @click="setSolver(mode)">{{ mode }}</button>
+                </div>
+                <button v-if="issueCount" type="button" class="uvla-report__review" @click="$refs.flags?.scrollIntoView({ behavior: 'smooth', block: 'start' })">
+                  {{ $t('labels.issues_n', { n: issueCount }) }} <i class="pi pi-angle-right" aria-hidden="true"></i>
+                </button>
+              </header>
+
+              <p class="uvla-report__facts">
+                <span><strong>{{ totalFeaturesCount }}</strong> {{ $t('labels.features') }}</span>
+                <span><strong>{{ internalFlamapyResults.maxDepth ?? '—' }}</strong> {{ $t('labels.report_levels') }}</span>
+                <span><strong>{{ internalFlamapyResults.coreFeatures?.length ?? 0 }}</strong> {{ $t('labels.report_core') }}</span>
+                <span v-if="internalFlamapyResults.estimatedConfigurations != null"><strong :title="String(internalFlamapyResults.estimatedConfigurations)">{{ compactNumber(internalFlamapyResults.estimatedConfigurations) }}</strong> {{ $t('labels.report_configs') }}</span>
+              </p>
+
+              <div class="uvla-bar" role="img" :aria-label="chartLegend.map((l) => `${l.label} ${l.count}`).join(', ')">
+                <span v-for="item in chartLegend" :key="item.label" class="uvla-bar__part" :style="{ flexGrow: item.count, background: item.color }" :title="`${item.label}: ${item.count}`" />
               </div>
-              <div class="fm-dist-inner">
-                <div class="fm-overview__chart-wrap">
-                  <Doughnut
-                    :data="featureChartData"
-                    :options="featureChartOptions"
-                    class="fm-overview__donut"
+              <ul class="uvla-legend">
+                <li v-for="item in chartLegend" :key="item.label"><span class="uvla-legend__dot" :style="{ background: item.color }"></span>{{ item.label }} <b>{{ item.count }}</b></li>
+              </ul>
+
+              <component :is="compact ? 'details' : 'div'" class="uvla-more"><summary v-if="compact">{{ $t('labels.more_metrics') }}</summary>
+              <dl class="uvla-figures">
+                <div v-for="k in figures" :key="k.id">
+                  <dt>{{ k.label }} <i v-if="k.hint" class="pi pi-info-circle uvla-info-icon" v-tooltip="k.hint" aria-hidden="true"></i></dt>
+                  <dd><Skeleton v-if="k.pending" width="2.5em" height="1em" /><template v-else>{{ k.value }}</template></dd>
+                </div>
+              </dl>
+              </component>
+
+              <ul v-if="issuesKnown" ref="flags" class="uvla-flags">
+                <li v-for="issue in issues.filter((i) => (i.names.length || i.always) && (!compact || i.tone !== 'info'))" :key="issue.id" :class="issue.names.length ? `uvla-flags--${issue.tone}` : 'uvla-flags--ok'">
+                  <i class="pi" :class="issue.names.length ? (issue.tone === 'info' ? 'pi-info-circle' : 'pi-exclamation-triangle') : 'pi-check'" aria-hidden="true"></i>
+                  <span class="uvla-flags__text"><b>{{ issue.names.length }}</b> {{ issue.label }}</span>
+                  <span v-if="issue.names.length" class="uvla-flags__names">
+                    <button v-for="f in issue.names.slice(0, 10)" :key="f" type="button" :title="$t('labels.show_in_diagram')" @click="$emit('reveal', f)">{{ f }}</button>
+                    <span v-if="issue.names.length > 10">+{{ issue.names.length - 10 }}</span>
+                  </span>
+                </li>
+              </ul>
+            </section>
+
+            <!-- Atomic sets: features that are always selected together -->
+            <details v-if="atomicSetsShown.length" class="uvla-section">
+              <summary>
+                <i class="pi pi-link uvla-section__icon" style="color: var(--p-primary-color)" aria-hidden="true"></i>
+                <span class="uvla-section__title">{{ $t('labels.atomic_sets') }}</span>
+                <Badge severity="secondary" :value="atomicSetsShown.length" />
+                <i class="pi pi-chevron-down uvla-section__chevron" aria-hidden="true"></i>
+              </summary>
+              <div v-for="(set, i) in atomicSetsShown" :key="`atomic-${i}`" class="uvla-chips">
+                <Tag v-for="f in set" :key="f" class="uvla-chip uvla-chip--primary uvla-chip--link" role="button" tabindex="0" :title="$t('labels.show_in_diagram')" @click="$emit('reveal', f)" @keydown.enter="$emit('reveal', f)">{{ f }}</Tag>
+              </div>
+            </details>
+
+            <!-- Every chart in one frame, a click on a part opens the features in it -->
+            <ChartsView :results="internalFlamapyResults" :uvl="fileContent" :owners="owners" :usage="usage" :history="history" :compact="compact" @reveal="$emit('reveal', $event)" @need-history="loadHistory(lineId)" />
+
+            <!-- Configurations: how big they are, which features are likely, and one of them to keep as a product -->
+            <details class="uvla-configs" :open="!compact">
+              <summary class="uvla-configs__title"><i class="pi pi-sliders-h" aria-hidden="true"></i> {{ $t('labels.configurations') }}</summary>
+
+              <div class="uvla-configs__grid">
+                <div class="uvla-configs__panel">
+                  <h4>{{ $t('labels.config_distribution') }} <i class="pi pi-info-circle uvla-info-icon" v-tooltip="$t('labels.tooltip_config_distribution')" aria-hidden="true"></i></h4>
+                  <Skeleton v-if="internalBddLoading && !internalFlamapyResults.configDistribution" height="9rem" />
+                  <ColumnChart
+                    v-else-if="configChartItems.length"
+                    plain
+                    title=""
+                    :items="configChartItems"
+                    :unit="$t('labels.configurations')"
+                    :label-heading="$t('labels.features')"
+                    :table-label="$t('labels.table_view')"
+                    color="var(--chart-2)"
+                    :format="compactNumber"
                   />
-                  <div class="fm-overview__center">
-                    <span class="fm-overview__center-val">{{ totalFeaturesCount }}</span>
-                    <span class="fm-overview__center-lbl">{{ $t('labels.total_features') }}</span>
-                  </div>
+                  <p v-else class="uvla-empty">{{ $t('labels.none') }}</p>
                 </div>
-                <div class="fm-legend">
-                  <div v-for="item in chartLegend" :key="item.label" class="fm-legend__row">
-                    <span class="fm-legend__dot" :style="{ background: item.color }"></span>
-                    <span class="fm-legend__name">{{ item.label }}</span>
-                    <span class="fm-legend__val">{{ item.count }}</span>
-                    <span class="fm-legend__pct">({{ totalFeaturesCount > 0 ? Math.round(item.count / totalFeaturesCount * 100) : 0 }}%)</span>
+
+                <div class="uvla-configs__panel">
+                  <h4>{{ $t('labels.feature_inclusion_prob') }} <i class="pi pi-info-circle uvla-info-icon" v-tooltip="$t('labels.tooltip_feature_inclusion_prob')" aria-hidden="true"></i></h4>
+                  <div class="uvla-views uvla-views--small" role="group">
+                    <button type="button" :class="{ 'uvla-views--on': sortOrder === 'desc' }" :aria-pressed="sortOrder === 'desc'" @click="sortOrder = 'desc'">{{ $t('labels.sort_descending') }}</button>
+                    <button type="button" :class="{ 'uvla-views--on': sortOrder === 'asc' }" :aria-pressed="sortOrder === 'asc'" @click="sortOrder = 'asc'">{{ $t('labels.sort_ascending') }}</button>
                   </div>
+                  <Skeleton v-if="internalBddLoading && !internalFlamapyResults.featureInclusionProb" height="9rem" />
+                  <BarList v-else :rows="probabilityRows" :limit="10" :more-label="$t('labels.show_more')" @select="$emit('reveal', $event)" />
                 </div>
               </div>
-            </div>
 
-            <!-- KPI tiles -->
-            <div class="fm-kpi-row">
-              <div class="fm-kpi-tile">
-                <span class="fm-kpi-tile__val">{{ internalFlamapyResults.maxDepth ?? '—' }}</span>
-                <span class="fm-kpi-tile__lbl">
-                  {{ $t('labels.max_depth') }}
-                  <i class="pi pi-info-circle uvla-info-icon" style="font-size: 10px" v-tooltip="$t('labels.tooltip_max_depth')" aria-hidden="true"></i>
-                </span>
+              <div class="uvla-configs__pick">
+                <FloatLabel variant="on" class="ops-config-picker__select">
+                  <PrimeSelect id="ops-config-select" v-model="selectedConfig" :options="configOptions" option-value="value" option-label="label" :disabled="!internalFlamapyResults.configurations?.length" class="ops-config-picker__control" />
+                  <label for="ops-config-select">{{ $t('labels.select_config') }}</label>
+                </FloatLabel>
+                <PrimeButton :label="$t('labels.save_config')" :disabled="!selectedConfiguration" @click="showModal = true" />
+                <ProductCreationModal v-if="showModal" :visible="showModal" :configurations="selectedConfiguration" @close="showModal = false" @product-created="handleProductCreated" />
               </div>
-              <div class="fm-kpi-tile">
-                <span class="fm-kpi-tile__val">{{ internalFlamapyResults.averageBranchingFactor?.toFixed(2) ?? '—' }}</span>
-                <span class="fm-kpi-tile__lbl">
-                  {{ $t('labels.avg_branching_factor') }}
-                  <i class="pi pi-info-circle uvla-info-icon" style="font-size: 10px" v-tooltip="$t('labels.tooltip_avg_branching_factor')" aria-hidden="true"></i>
-                </span>
-              </div>
-              <div class="fm-kpi-tile">
-                <Skeleton v-if="internalBddLoading && internalFlamapyResults.homogeneity == null" width="42px" height="16px" />
-                <span v-else class="fm-kpi-tile__val">{{ internalFlamapyResults.homogeneity?.toFixed(3) ?? '—' }}</span>
-                <span class="fm-kpi-tile__lbl">
-                  {{ $t('labels.homogeneity') }}
-                  <i class="pi pi-info-circle uvla-info-icon" style="font-size: 10px" v-tooltip="$t('labels.tooltip_homogeneity')" aria-hidden="true"></i>
-                </span>
-              </div>
-              <div class="fm-kpi-tile">
-                <Skeleton v-if="internalBddLoading && !internalFlamapyResults.variability" width="58px" height="16px" />
-                <span v-else-if="internalFlamapyResults.variability" class="fm-kpi-tile__val fm-kpi-tile__val--sm">
-                  {{ internalFlamapyResults.variability[0]?.toFixed(2) }}–{{ internalFlamapyResults.variability[1]?.toFixed(2) }}
-                </span>
-                <span v-else class="fm-kpi-tile__val">—</span>
-                <span class="fm-kpi-tile__lbl">
-                  {{ $t('labels.variability') }}
-                  <i class="pi pi-info-circle uvla-info-icon" style="font-size: 10px" v-tooltip="$t('labels.tooltip_variability')" aria-hidden="true"></i>
-                </span>
-              </div>
-            </div>
-
-            <!-- Core features -->
-            <div class="ops-metric-card">
-              <div class="ops-metric-card__label-wrap ops-metric-card__label-wrap--gap-sm">
-                <i class="pi pi-verified" style="font-size: 13px; color: var(--p-primary-color)" aria-hidden="true"></i>
-                <span class="ops-metric-card__label">{{ $t('labels.core_features') }}</span>
-                <Badge severity="secondary" class="uvla-count-badge uvla-count-badge--primary" :value="internalFlamapyResults.coreFeatures?.length ?? 0" />
-                <i class="pi pi-info-circle uvla-info-icon" style="font-size: 11px" v-tooltip="$t('labels.tooltip_core_features')" aria-hidden="true"></i>
-              </div>
-              <div class="fm-chip-section__chips">
-                <Tag v-if="!internalFlamapyResults.coreFeatures?.length" class="uvla-chip uvla-chip--none">{{ $t('labels.none') }}</Tag>
-                <Tag v-for="f in internalFlamapyResults.coreFeatures" :key="f" class="uvla-chip uvla-chip--primary">{{ f }}</Tag>
-              </div>
-            </div>
-
-            <!-- Leaf features -->
-            <div class="ops-metric-card">
-              <div class="ops-metric-card__label-wrap ops-metric-card__label-wrap--gap-sm">
-                <i class="pi pi-circle-fill" style="font-size: 13px; color: var(--p-leaf-color)" aria-hidden="true"></i>
-                <span class="ops-metric-card__label">{{ $t('labels.leaf_features') }}</span>
-                <Badge severity="secondary" class="uvla-count-badge uvla-count-badge--leaf" :value="internalFlamapyResults.leafFeatures?.length ?? 0" />
-                <i class="pi pi-info-circle uvla-info-icon" style="font-size: 11px" v-tooltip="$t('labels.tooltip_leaf_features')" aria-hidden="true"></i>
-              </div>
-              <div class="fm-chip-section__chips">
-                <Tag v-if="!internalFlamapyResults.leafFeatures?.length" class="uvla-chip uvla-chip--none">{{ $t('labels.none') }}</Tag>
-                <Tag v-for="f in internalFlamapyResults.leafFeatures" :key="f" class="uvla-chip uvla-chip--leaf">{{ f }}</Tag>
-              </div>
-            </div>
+              <details v-if="selectedConfiguration" class="uvla-section">
+                <summary>
+                  <i class="pi pi-list uvla-section__icon" style="color: var(--p-primary-color)" aria-hidden="true"></i>
+                  <span class="uvla-section__title">{{ $t('labels.config_details') }}</span>
+                  <Badge severity="secondary" :value="Object.keys(selectedConfiguration).length" />
+                  <i class="pi pi-chevron-down uvla-section__chevron" aria-hidden="true"></i>
+                </summary>
+                <div class="uvla-chips">
+                  <Tag v-for="(value, feature) in selectedConfiguration" :key="feature" class="uvla-chip uvla-chip--link" :class="internalFlamapyResults.coreFeatures?.includes(feature) ? 'uvla-chip--primary' : ''" role="button" tabindex="0" :title="$t('labels.show_in_diagram')" @click="$emit('reveal', feature)" @keydown.enter="$emit('reveal', feature)">{{ feature }}</Tag>
+                </div>
+              </details>
+            </details>
 
           </div>
 
@@ -159,256 +189,34 @@
         </TabPanel>
 
         <!-- ── Operations ─────────────────────────────────────────────────────── -->
-        <TabPanel value="sat2" class="uvla-scroll" style="position: relative">
-          <div class="uvla-section-title uvla-section-title--first">{{ $t('labels.operations') }}</div>
-          <div v-if="loading" class="uvla-stack-sm">
-            <Skeleton v-for="n in 6" :key="`sk-ops-${n}`" height="54px" />
-          </div>
-
-          <div v-else class="uvla-stack-sm">
-
-            <!-- Satisfiable -->
-            <div class="ops-metric-card">
-              <div class="ops-metric-card__row">
-                <div class="ops-metric-card__label-wrap">
-                  <i class="pi pi-info-circle uvla-info-icon" style="font-size: 13px" v-tooltip="$t('labels.tooltip_satisfiable')" aria-hidden="true"></i>
-                  <span class="ops-metric-card__label">{{ $t('labels.satisfiable') }}</span>
-                  <Skeleton v-if="internalMetricLoading.satisfiable" width="34px" height="18px" />
-                  <Tag
-                    v-else-if="internalFlamapyResults.satisfiable != null"
-                    class="uvla-status-badge"
-                    :class="internalFlamapyResults.satisfiable ? 'uvla-status-badge--ok' : 'uvla-status-badge--bad'"
-                  >
-                    {{ $t(internalFlamapyResults.satisfiable ? 'labels.yes' : 'labels.no') }}
-                  </Tag>
-                  <Tag v-else class="uvla-status-badge uvla-status-badge--none">{{ $t('labels.unknown') }}</Tag>
-                </div>
-                <ButtonGroup class="ops-solver-group">
-                  <PrimeButton
-                    label="SAT" size="small"
-                    class="ops-toggle-btn"
-                    :class="{ 'ops-toggle-btn--active': metricModes2.satisfiable === 'SAT' }"
-                    :disabled="internalMetricLoading.satisfiable"
-                    @click="onMetricButtonClick('satisfiable', 'SAT')"
-                  />
-                  <PrimeButton
-                    label="BDD" size="small"
-                    class="ops-toggle-btn"
-                    :class="{ 'ops-toggle-btn--active': metricModes2.satisfiable === 'BDD' }"
-                    :disabled="internalMetricLoading.satisfiable"
-                    @click="onMetricButtonClick('satisfiable', 'BDD')"
-                  />
-                </ButtonGroup>
-              </div>
-            </div>
-
-            <!-- Dead features -->
-            <div class="ops-metric-card">
-              <div class="ops-metric-card__row ops-metric-card__row--top">
-                <div class="ops-metric-card__label-wrap">
-                  <i class="pi pi-info-circle uvla-info-icon" style="font-size: 13px" v-tooltip="$t('labels.tooltip_dead_features')" aria-hidden="true"></i>
-                  <span class="ops-metric-card__label">{{ $t('labels.dead_features') }}</span>
-                </div>
-                <ButtonGroup class="ops-solver-group">
-                  <PrimeButton label="SAT" size="small"
-                    class="ops-toggle-btn"
-                    :class="{ 'ops-toggle-btn--active': metricModes2.deadFeatures === 'SAT' }"
-                    :disabled="internalMetricLoading.deadFeatures"
-                    @click="onMetricButtonClick('deadFeatures', 'SAT')"
-                  />
-                  <PrimeButton label="BDD" size="small"
-                    class="ops-toggle-btn"
-                    :class="{ 'ops-toggle-btn--active': metricModes2.deadFeatures === 'BDD' }"
-                    :disabled="internalMetricLoading.deadFeatures"
-                    @click="onMetricButtonClick('deadFeatures', 'BDD')"
-                  />
-                </ButtonGroup>
-              </div>
-              <div class="fm-chip-section__chips fm-chip-section__chips--spaced">
-                <template v-if="internalMetricLoading.deadFeatures">
-                  <Skeleton v-for="n in 3" :key="`sk-dead-${n}`" width="64px" height="22px" />
-                </template>
-                <template v-else>
-                  <Tag v-if="!internalFlamapyResults.deadFeatures?.length" class="uvla-chip uvla-chip--none">{{ $t('labels.none') }}</Tag>
-                  <Tag v-for="f in internalFlamapyResults.deadFeatures" :key="f" class="uvla-chip uvla-chip--bad">{{ f }}</Tag>
-                </template>
-              </div>
-            </div>
-
-            <!-- False optional features -->
-            <div class="ops-metric-card">
-              <div class="ops-metric-card__label-wrap">
-                <i class="pi pi-info-circle uvla-info-icon" style="font-size: 13px" v-tooltip="$t('labels.tooltip_false_optional_features')" aria-hidden="true"></i>
-                <span class="ops-metric-card__label">{{ $t('labels.false_optional_features') }}</span>
-              </div>
-              <div class="fm-chip-section__chips fm-chip-section__chips--spaced">
-                <Tag v-if="!internalFlamapyResults.falseOptionalFeatures?.length" class="uvla-chip uvla-chip--none">{{ $t('labels.none') }}</Tag>
-                <Tag v-for="f in internalFlamapyResults.falseOptionalFeatures" :key="f" class="uvla-chip uvla-chip--primary">{{ f }}</Tag>
-              </div>
-            </div>
-
-            <!-- Variant features -->
-            <div class="ops-metric-card">
-              <div class="ops-metric-card__label-wrap">
-                <i class="pi pi-info-circle uvla-info-icon" style="font-size: 13px" v-tooltip="$t('labels.tooltip_variant_features')" aria-hidden="true"></i>
-                <span class="ops-metric-card__label">{{ $t('labels.variant_features') }}</span>
-              </div>
-              <div class="fm-chip-section__chips fm-chip-section__chips--spaced">
-                <Tag v-if="!internalFlamapyResults.variantFeatures?.length" class="uvla-chip uvla-chip--none">{{ $t('labels.none') }}</Tag>
-                <Tag v-for="f in internalFlamapyResults.variantFeatures" :key="f" class="uvla-chip uvla-chip--primary">{{ f }}</Tag>
-              </div>
-            </div>
-
-            <!-- Unique features -->
-            <div class="ops-metric-card">
-              <div class="ops-metric-card__label-wrap">
-                <i class="pi pi-info-circle uvla-info-icon" style="font-size: 13px" v-tooltip="$t('labels.tooltip_unique_features')" aria-hidden="true"></i>
-                <span class="ops-metric-card__label">{{ $t('labels.unique_features') }}</span>
-              </div>
-              <div class="fm-chip-section__chips fm-chip-section__chips--spaced">
-                <Tag v-if="!internalFlamapyResults.uniqueFeatures?.length" class="uvla-chip uvla-chip--none">{{ $t('labels.none') }}</Tag>
-                <Tag v-for="f in internalFlamapyResults.uniqueFeatures" :key="f" class="uvla-chip uvla-chip--primary">{{ f }}</Tag>
-              </div>
-            </div>
-
-            <!-- Config distribution -->
-            <div class="ops-metric-card ops-metric-card--expand">
-              <Accordion class="ops-accordion">
-                <AccordionPanel value="0">
-                  <AccordionHeader class="ops-expansion-head--flush">
-                    <div class="ops-metric-card__label-wrap">
-                      <i class="pi pi-info-circle uvla-info-icon" style="font-size: 13px" v-tooltip="$t('labels.tooltip_config_distribution')" aria-hidden="true"></i>
-                      <span class="ops-metric-card__label">{{ $t('labels.config_distribution') }}</span>
-                    </div>
-                  </AccordionHeader>
-                  <AccordionContent>
-                    <div class="ops-expand-body">
-                      <div class="ops-expand-controls">
-                        <label class="ops-toggle-field">
-                          <ToggleSwitch v-model="showOnlyNonZero" />
-                          <span>{{ $t('labels.show_only_non_zero') }}</span>
-                        </label>
-                        <PrimeSelect v-model="sortOrderDist"
-                          :options="[{ label: $t('labels.sort_by_features'), value: 'features' }, { label: $t('labels.sort_ascending'), value: 'asc' }, { label: $t('labels.sort_descending'), value: 'desc' }]"
-                          option-value="value" option-label="label" style="min-width: 150px;" />
-                      </div>
-                      <!-- La fase BDD llega después: filas en gris hasta que hay datos -->
-                      <template v-if="internalBddLoading && !internalFlamapyResults.configDistribution">
-                        <Skeleton v-for="n in 4" :key="`sk-dist-${n}`" height="14px" />
-                      </template>
-                      <div v-for="entry in filteredConfigDistribution" :key="entry.index" class="ops-prob-row">
-                        <span class="ops-prob-row__label">{{ entry.index === 1 ? `${entry.index} ${$t('labels.feature')}` : `${entry.index} ${$t('labels.features')}` }}</span>
-                        <span class="ops-prob-row__val">{{ entry.count }} ({{ internalFlamapyResults.configDistribution.reduce((a, b) => a + b, 0) > 0 ? ((entry.count / internalFlamapyResults.configDistribution.reduce((a, b) => a + b, 0)) * 100).toFixed(1) + '%' : $t('labels.none') }})</span>
-                        <ProgressBar class="ops-prob-row__bar" :value="(entry.count / internalFlamapyResults.configDistribution.reduce((a, b) => a + b, 0)) * 100" :show-value="false" />
-                      </div>
-                    </div>
-                  </AccordionContent>
-                </AccordionPanel>
-              </Accordion>
-            </div>
-
-            <!-- Feature inclusion prob -->
-            <div class="ops-metric-card ops-metric-card--expand">
-              <Accordion class="ops-accordion">
-                <AccordionPanel value="0">
-                  <AccordionHeader class="ops-expansion-head--flush">
-                    <div class="ops-metric-card__label-wrap">
-                      <i class="pi pi-info-circle uvla-info-icon" style="font-size: 13px" v-tooltip="$t('labels.tooltip_feature_inclusion_prob')" aria-hidden="true"></i>
-                      <span class="ops-metric-card__label">{{ $t('labels.feature_inclusion_prob') }}</span>
-                    </div>
-                  </AccordionHeader>
-                  <AccordionContent>
-                    <div class="ops-expand-body">
-                      <div class="ops-expand-controls ops-expand-controls--end">
-                        <PrimeSelect v-model="sortOrder"
-                          :options="[{ label: $t('labels.sort_ascending'), value: 'asc' }, { label: $t('labels.sort_descending'), value: 'desc' }]"
-                          option-value="value" option-label="label" style="min-width: 150px;" />
-                      </div>
-                      <template v-if="internalBddLoading && !internalFlamapyResults.featureInclusionProb">
-                        <Skeleton v-for="n in 4" :key="`sk-prob-${n}`" height="14px" />
-                      </template>
-                      <div v-for="(prob, feature) in sortedFeatureInclusionProb" :key="feature" class="ops-prob-row">
-                        <span class="ops-prob-row__label">{{ feature }}</span>
-                        <span class="ops-prob-row__val">{{ prob != null ? (prob * 100).toFixed(1) + '%' : $t('labels.none') }}</span>
-                        <ProgressBar class="ops-prob-row__bar" :value="prob * 100" :show-value="false" />
-                      </div>
-                    </div>
-                  </AccordionContent>
-                </AccordionPanel>
-              </Accordion>
-            </div>
-
-          </div>
-        <!-- configurations: the same panel -->
-          <div class="uvla-section-title">{{ $t('labels.configurations') }}</div>
-          <!-- KPI row -->
-          <div class="ops-metric-card ops-metric-card--spaced">
-            <div class="fm-kpi-grid">
-              <div class="fm-kpi">
-                <Skeleton v-if="configsPending" width="52px" height="17px" />
-                <span v-else class="fm-kpi__val">{{ internalFlamapyResults.estimatedConfigurations ?? '—' }}</span>
-                <span class="fm-kpi__lbl">
-                  {{ $t('labels.estimated_configs') }}
-                  <i class="pi pi-info-circle uvla-info-icon" style="font-size: 10px" v-tooltip="$t('labels.tooltip_estimated_configs')" aria-hidden="true"></i>
-                </span>
-              </div>
-              <div class="fm-kpi">
-                <Skeleton v-if="configsPending" width="52px" height="17px" />
-                <span v-else class="fm-kpi__val">{{ internalFlamapyResults.configsNumber ?? '—' }}</span>
-                <span class="fm-kpi__lbl">
-                  {{ $t('labels.valid_configs') }}
-                  <i class="pi pi-info-circle uvla-info-icon" style="font-size: 10px" v-tooltip="$t('labels.tooltip_valid_configs')" aria-hidden="true"></i>
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Config picker -->
-          <div class="ops-config-picker">
-            <FloatLabel variant="on" class="ops-config-picker__select">
-              <PrimeSelect
-                id="ops-config-select"
-                v-model="selectedConfig"
-                :options="configOptions"
-                option-value="value" option-label="label"
-                :disabled="!internalFlamapyResults.configurations?.length"
-                class="ops-config-picker__control"
-              />
-              <label for="ops-config-select">{{ $t('labels.select_config') }}</label>
-            </FloatLabel>
-            <PrimeButton :label="$t('labels.save_config')" @click="showModal = true" />
-            <ProductCreationModal v-if="showModal" :visible="showModal" :configurations="selectedConfiguration" @close="showModal = false" @product-created="handleProductCreated" />
-          </div>
-
-          <!-- Config details -->
-          <div v-if="configsPending" class="ops-metric-card">
-            <div class="ops-metric-card__label-wrap ops-metric-card__label-wrap--gap-sm">
-              <Skeleton width="98px" height="12px" />
-            </div>
-            <Divider class="uvla-divider-sm" />
-            <div class="config-features-list">
-              <Skeleton v-for="n in 6" :key="`sk-cfg-${n}`" height="16px" />
-            </div>
-          </div>
-
-          <div v-else-if="selectedConfiguration" class="ops-metric-card">
-            <div class="ops-metric-card__label-wrap ops-metric-card__label-wrap--gap-sm">
-              <i class="pi pi-sliders-h" style="font-size: 13px; color: var(--p-primary-color)" aria-hidden="true"></i>
-              <span class="ops-metric-card__label">{{ $t('labels.config_details') }}</span>
-              <Badge severity="secondary" class="uvla-count-badge" :value="Object.keys(selectedConfiguration).length" />
-            </div>
-            <Divider class="uvla-divider-sm" />
-            <div class="config-features-list">
-              <div v-for="(value, feature) in selectedConfiguration" :key="feature" class="config-feature-row">
-                <span class="config-feature-row__name">{{ feature }}</span>
-                <div class="config-feature-row__badges">
-                  <Badge v-if="internalFlamapyResults.coreFeatures?.includes(feature)" severity="secondary" class="uvla-count-badge uvla-count-badge--primary" :value="$t('labels.core')" />
-                  <Badge v-if="internalFlamapyResults.leafFeatures?.includes(feature)" severity="secondary" class="uvla-count-badge uvla-count-badge--leaf" :value="$t('labels.leaf')" />
-                </div>
-              </div>
-            </div>
+        <!-- ── Features: one table of every feature and what was found of it ───── -->
+        <!-- ── Relations: to products, modules, constraints and configurations ──── -->
+        <TabPanel value="relations" class="uvla-scroll">
+          <RelationsView v-if="modelInvalid === 'no'" :results="internalFlamapyResults" :uvl="fileContent" :owners="owners" :usage="usage" :compact="compact" @reveal="$emit('reveal', $event)" />
+          <div v-else class="uvla-unavailable">
+            <i class="pi pi-info-circle" style="font-size: 32px; color: var(--text-muted)" aria-hidden="true"></i>
+            <span>{{ unavailable ? $t('error_messages.analysis_unavailable') : $t('labels.information_not_available') }}</span>
           </div>
         </TabPanel>
+
+        <TabPanel value="features" class="uvla-scroll">
+          <div v-if="modelInvalid === 'no'" class="uvla-features">
+            <div class="uvla-views" role="group" :aria-label="$t('labels.features_tab')">
+              <button type="button" :class="{ 'uvla-views--on': featuresView === 'map' }" :aria-pressed="featuresView === 'map'" @click="featuresView = 'map'"><i class="pi pi-objects-column" aria-hidden="true"></i> {{ $t('labels.view_map') }}</button>
+              <button type="button" :class="{ 'uvla-views--on': featuresView === 'outline' }" :aria-pressed="featuresView === 'outline'" @click="featuresView = 'outline'"><i class="pi pi-list" aria-hidden="true"></i> {{ $t('labels.view_outline') }}</button>
+              <button type="button" :class="{ 'uvla-views--on': featuresView === 'table' }" :aria-pressed="featuresView === 'table'" @click="featuresView = 'table'"><i class="pi pi-table" aria-hidden="true"></i> {{ $t('labels.view_table') }}</button>
+            </div>
+            <TreeMap v-if="featuresView === 'map'" :tree="featureTreeData" :index="featIndex" :products="usage.products" @reveal="$emit('reveal', $event)" />
+            <FeatureOutline v-else-if="featuresView === 'outline'" :tree="featureTreeData" :index="featIndex" @reveal="$emit('reveal', $event)" />
+            <FeaturesTable v-else :results="internalFlamapyResults" :uvl="fileContent" :owners="owners" :usage="usage" @reveal="$emit('reveal', $event)" />
+          </div>
+          <div v-else class="uvla-unavailable">
+            <i class="pi pi-info-circle" style="font-size: 32px; color: var(--text-muted)" aria-hidden="true"></i>
+            <span>{{ unavailable ? $t('error_messages.analysis_unavailable') : $t('labels.information_not_available') }}</span>
+          </div>
+        </TabPanel>
+
+
 
       </TabPanels>
     </Tabs>
@@ -416,11 +224,16 @@
 </template>
 
 <script>
-import { Doughnut } from 'vue-chartjs';
-import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js';
-ChartJS.register(ArcElement, Tooltip, Legend);
-
 import ProductCreationModal from 'components/product/ProductCreationModal.vue';
+import FeaturesTable from './FeaturesTable.vue';
+import ChartsView from './ChartsView.vue';
+import TreeMap from './TreeMap.vue';
+import FeatureOutline from './FeatureOutline.vue';
+import RelationsView from './RelationsView.vue';
+import BarList from './BarList.vue';
+import ColumnChart from './ColumnChart.vue';
+import { featureIndex, featureTree, modelStats } from './modelStats';
+import { analysisFor, loadHistory } from './analysisStore';
 import { isDarkState } from 'src/composables/useTheme';
 
 import Skeleton from 'primevue/skeleton';
@@ -447,7 +260,7 @@ import PrimeTooltip from 'primevue/tooltip';
 export default {
   name: 'UVLAnalysis',
   components: {
-    ProductCreationModal, Doughnut,
+    ProductCreationModal, FeaturesTable, ChartsView, TreeMap, FeatureOutline, RelationsView, BarList, ColumnChart,
     Skeleton, Tag, Badge, ProgressBar,
     PrimeButton: Button, ButtonGroup, PrimeSelect: Select, ToggleSwitch, FloatLabel,
     Tabs, TabList, Tab, TabPanels, TabPanel,
@@ -469,6 +282,12 @@ export default {
     bddLoading:      { type: Boolean, default: false },
     isMobile:        { type: Boolean, default: false },
     fileContent:     { type: String,  default: '' },
+    // who declares each feature (a module, or `spl`), and how many products choose each: what the map can be coloured by
+    owners:          { type: Object,  default: () => ({}) },
+    usage:           { type: Object,  default: () => ({ products: 0, features: {} }) },
+    lineId:          { type: String,  default: '' },
+    // the drawer beside the editor, not the large view: less on the page, and smaller
+    compact:         { type: Boolean, default: false },
     metricLoading:   { type: Object,  default: () => ({ satisfiable: false, deadFeatures: false }) },
   },
   data() {
@@ -478,11 +297,13 @@ export default {
       internalMode: this.mode,
       internalModeTabs: this.modeTabs,
       selectedConfig: 0,
+      // the map needs room: beside the editor the outline is what opens
+      featuresView: this.compact ? 'outline' : 'map',
       showModal: false,
       isMobileTabs: this.isMobile,
       metricsLoadingTabs: this.metricsLoading,
       internalBddLoading: this.bddLoading,
-      sortOrder: 'asc',
+      sortOrder: 'desc',
       sortOrderDist: 'features',
       showOnlyNonZero: true,
       metricModes2: { satisfiable: 'SAT', deadFeatures: 'SAT' },
@@ -499,6 +320,79 @@ export default {
     metricLoading: { deep: true, handler(v) { this.internalMetricLoading = { ...v }; } },
   },
   computed: {
+    // the line's versions, when it has an id to ask by
+    history() {
+      return this.lineId ? analysisFor(this.lineId).history : null;
+    },
+    // satisfiable: 'yes' | 'no' | 'unknown' (the solver has not said yet)
+    satisfiableState() {
+      const sat = this.internalFlamapyResults.satisfiable;
+      return sat === true ? 'yes' : sat === false ? 'no' : 'unknown';
+    },
+    // dead and false optional features: the things in a model that are almost always mistakes
+    issueCount() {
+      return (this.internalFlamapyResults.deadFeatures?.length ?? 0) + (this.internalFlamapyResults.falseOptionalFeatures?.length ?? 0);
+    },
+    issuesKnown() {
+      return Array.isArray(this.internalFlamapyResults.deadFeatures) && Array.isArray(this.internalFlamapyResults.falseOptionalFeatures);
+    },
+    // the figures that are not in the lead sentence: the ones to read down a list
+    figures() {
+      return this.kpis.filter((k) => !['features', 'core', 'leaf', 'depth', 'configs'].includes(k.id));
+    },
+    kpis() {
+      const r = this.internalFlamapyResults;
+      const bddPending = this.internalBddLoading;
+      const num = (n) => (n === undefined || n === null ? '—' : n);
+      return [
+        { id: 'features', label: this.$t('labels.features'), value: this.totalFeaturesCount },
+        { id: 'core', label: this.$t('labels.core'), value: r.coreFeatures?.length ?? 0, hint: this.$t('labels.tooltip_core_features') },
+        { id: 'leaf', label: this.$t('labels.leaf'), value: r.leafNumber ?? r.leafFeatures?.length ?? 0, hint: this.$t('labels.tooltip_leaf_features') },
+        { id: 'depth', label: this.$t('labels.max_depth'), value: num(r.maxDepth), hint: this.$t('labels.tooltip_max_depth') },
+        { id: 'branching', label: this.$t('labels.avg_branching_factor'), value: r.averageBranchingFactor?.toFixed(2) ?? '—', hint: this.$t('labels.tooltip_avg_branching_factor') },
+        { id: 'homogeneity', label: this.$t('labels.homogeneity'), value: r.homogeneity?.toFixed(3) ?? '—', pending: bddPending && r.homogeneity == null, hint: this.$t('labels.tooltip_homogeneity') },
+        { id: 'variability', label: this.$t('labels.variability'), value: r.variability ? `${r.variability[0]?.toFixed(2)}–${r.variability[1]?.toFixed(2)}` : '—', pending: bddPending && !r.variability, hint: this.$t('labels.tooltip_variability') },
+        ...(this.shape.features ? [
+          { id: 'abstract', label: this.$t('labels.stat_abstract'), value: this.shape.abstract },
+          { id: 'constraints', label: this.$t('labels.stat_constraints'), value: this.shape.constraints },
+          { id: 'maxChildren', label: this.$t('labels.stat_max_children'), value: this.shape.maxChildren },
+          { id: 'groups', label: this.$t('labels.stat_groups'), value: Object.values(this.shape.groups).reduce((a, b) => a + b, 0) },
+        ] : []),
+        { id: 'valid', label: this.$t('labels.valid_configs'), value: this.compactNumber(r.configsNumber), pending: this.configsPending, hint: this.$t('labels.tooltip_valid_configs') },
+        { id: 'configs', label: this.$t('labels.estimated_configurations'), value: this.compactNumber(r.estimatedConfigurations), full: r.estimatedConfigurations },
+      ];
+    },
+    featureTreeData() {
+      return featureTree(this.fileContent);
+    },
+    featIndex() {
+      return featureIndex(this.fileContent, this.internalFlamapyResults, { owners: this.owners, usage: this.usage });
+    },
+    issues() {
+      const r = this.internalFlamapyResults;
+      return [
+        { id: 'dead', label: this.$t('labels.dead_features'), names: r.deadFeatures ?? [], tone: 'bad', always: true },
+        { id: 'falseOptional', label: this.$t('labels.false_optional_features'), names: r.falseOptionalFeatures ?? [], tone: 'warn', always: true },
+        { id: 'variant', label: this.$t('labels.variant_features'), names: r.variantFeatures ?? [], tone: 'info' },
+        { id: 'unique', label: this.$t('labels.unique_features'), names: r.uniqueFeatures ?? [], tone: 'info' },
+      ];
+    },
+    // the sizes of configurations as columns, in order (the solver tab's chart)
+    configChartItems() {
+      return this.filteredConfigDistribution.slice().sort((a, b) => a.index - b.index).map((e) => ({ label: String(e.index), value: e.count, note: `${e.index} ${this.$t('labels.features')}` }));
+    },
+    probabilityRows() {
+      return Object.entries(this.sortedFeatureInclusionProb).filter(([, p]) => p != null).map(([label, p]) => ({ label, value: p, text: `${(p * 100).toFixed(0)}%` }));
+    },
+    // figures read from the UVL text itself
+    shape() {
+      return modelStats(this.fileContent);
+    },
+    // the sets of features that go together (flamapy gives lists of names; a set of one says nothing)
+    atomicSetsShown() {
+      const sets = this.internalFlamapyResults.atomicSets
+      return Array.isArray(sets) ? sets.filter((set) => Array.isArray(set) && set.length > 1) : []
+    },
     configsPending() {
       return this.loading || (this.internalBddLoading && this.internalFlamapyResults.configurations == null);
     },
@@ -532,36 +426,6 @@ export default {
         { label: 'Branch', color: this.chartTheme.chart2, count: this.branchCount },
       ];
     },
-    featureChartData() {
-      return {
-        labels: this.chartLegend.map(l => l.label),
-        datasets: [{
-          data: this.chartLegend.map(l => l.count),
-          backgroundColor: this.chartLegend.map(l => l.color),
-          borderWidth: 2,
-          borderColor: this.chartTheme.surface,
-          hoverOffset: 4,
-        }]
-      };
-    },
-    featureChartOptions() {
-      return {
-        responsive: true,
-        maintainAspectRatio: true,
-        cutout: '68%',
-        plugins: {
-          legend: { display: false },
-          tooltip: {
-            callbacks: {
-              label: (ctx) => {
-                const pct = this.totalFeaturesCount > 0 ? Math.round(ctx.parsed / this.totalFeaturesCount * 100) : 0;
-                return ` ${ctx.label}: ${ctx.parsed} (${pct}%)`;
-              }
-            }
-          }
-        },
-      };
-    },
     configOptions() {
       return (this.internalFlamapyResults.configurations || []).map((_, i) => ({ label: `${this.$t('labels.configuration')} ${i + 1}`, value: i }));
     },
@@ -584,6 +448,16 @@ export default {
     },
   },
   methods: {
+    // the satisfiability and the dead features are asked of the same solver
+    setSolver(mode) {
+      this.onMetricButtonClick('satisfiable', mode);
+      this.onMetricButtonClick('deadFeatures', mode);
+    },
+    // a number that can have a dozen digits, as a person reads it: 1.1T
+    compactNumber(n) {
+      if (n === undefined || n === null) return '—';
+      return new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 2 }).format(n);
+    },
     onMetricButtonClick(metric, mode) {
       if (this.metricModes2[metric] === mode) return;
       this.metricModes2[metric] = mode;
@@ -689,7 +563,7 @@ export default {
   }
 
   :deep(.p-tab) {
-    padding: 0 12px;
+    padding: 0 0.6rem;
     min-height: 38px;
     font-size: 0.8125rem;
   }
@@ -706,10 +580,13 @@ export default {
     padding: 0;
   }
 
+  // each tab panel is what scrolls: its own box is as tall as the space there is, and what does not fit goes by under a mouse wheel
   :deep(.p-tabpanel) {
     height: 100%;
     min-width: 0;
-    overflow: hidden;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 14px;
   }
 }
 
@@ -719,7 +596,256 @@ export default {
   padding: 14px;
 }
 
-// ─── Model information tab ────────────────────────────────────────────────────
+
+// ─── Scroll chain: every level may be smaller than its content, so the panel is what scrolls ──
+.uvla-tabs { min-height: 0; }
+.uvla-panels { min-height: 0; }
+.uvla-root { min-height: 0; }
+
+// ─── Model information: a report, not a grid of tiles ─────────────────────────
+.uvla-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.uvla-report {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+
+  &__head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+
+  &__verdict {
+    display: flex;
+    align-items: center;
+    gap: 0.45em;
+    margin: 0;
+    font-size: 1.125rem;
+    font-weight: 600;
+
+    &--yes .pi { color: var(--status-ok); }
+    &--no .pi { color: var(--status-bad); }
+    &--unknown { color: var(--p-text-muted-color); }
+  }
+
+  &__review {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35em;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--status-warn);
+    font: inherit;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    cursor: pointer;
+
+    &:hover { text-decoration: underline; }
+    &:focus-visible { outline: 2px solid var(--p-primary-color); outline-offset: 2px; }
+  }
+
+  // the facts as one line of figures with their words: the numbers are what the eye goes to, so they are what is large
+  &__facts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.35rem 1.5rem;
+    margin: 0;
+    font-size: 0.875rem;
+    color: var(--p-text-muted-color);
+
+    strong {
+      margin-inline-end: 0.25em;
+      font-family: var(--font-mono);
+      font-size: 1.75rem;
+      font-weight: 500;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+      color: var(--p-text-color);
+    }
+  }
+}
+
+.uvla-bar {
+  display: flex;
+  gap: 2px;
+  overflow: hidden;
+  block-size: 0.5rem;
+  border-radius: 999px;
+  background: var(--p-content-hover-background);
+
+  &__part { min-inline-size: 2px; }
+}
+
+.uvla-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  margin: -0.4rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.75rem;
+  color: var(--p-text-muted-color);
+
+  li { display: inline-flex; align-items: center; gap: 0.4em; }
+  b { font-family: var(--font-mono); font-weight: 600; color: var(--p-text-color); font-variant-numeric: tabular-nums; }
+  &__dot { inline-size: 0.5rem; block-size: 0.5rem; border-radius: 50%; }
+}
+
+// the rest of the figures: a ruled list, label on the left and value on the right
+.uvla-figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  column-gap: 2rem;
+  margin: 0;
+
+  > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    padding-block: 0.4rem;
+    border-block-end: 1px solid var(--p-content-border-color);
+  }
+
+  dt { display: flex; align-items: center; gap: 0.35em; font-size: 0.8125rem; color: var(--p-text-muted-color); }
+  dd { margin: 0; font-family: var(--font-mono); font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+}
+
+// what to look at: a line each, marked by a rule on the left in the colour of what it is
+.uvla-flags {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.25rem 0.75rem;
+    padding-inline-start: 0.75rem;
+    border-inline-start: 3px solid var(--p-content-border-color);
+    font-size: 0.8125rem;
+  }
+
+  .pi { align-self: center; font-size: 0.8rem; }
+  b { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  &__text { color: var(--p-text-color); }
+
+  &--bad { border-inline-start-color: var(--status-bad); .pi { color: var(--status-bad); } }
+  &--warn { border-inline-start-color: var(--status-warn); .pi { color: var(--status-warn); } }
+  &--ok { color: var(--p-text-muted-color); .pi { color: var(--status-ok); } }
+
+  &__names { display: inline-flex; flex-wrap: wrap; gap: 0.15rem 0.5rem; color: var(--p-text-muted-color); }
+  &__names button { padding: 0; border: 0; background: none; color: var(--p-text-color); font: inherit; font-family: var(--font-mono); font-size: 0.75rem; cursor: pointer; &:hover { color: var(--p-primary-color); text-decoration: underline; } }
+}
+
+.uvla-section {
+  border: 1px solid var(--p-content-border-color);
+  border-radius: 0.6rem;
+
+  summary {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.65rem 0.8rem;
+    list-style: none;
+    cursor: pointer;
+    user-select: none;
+
+    &::-webkit-details-marker { display: none; }
+    &:focus-visible { outline: 2px solid var(--p-primary-color); outline-offset: -2px; border-radius: 0.6rem; }
+  }
+
+  &__title { flex: 1; font-size: 0.8125rem; font-weight: 600; }
+  &__chevron { color: var(--p-text-muted-color); transition: transform 0.15s; }
+
+  &[open] > summary { border-bottom: 1px solid var(--p-content-border-color); }
+  &[open] .uvla-section__chevron { transform: rotate(180deg); }
+}
+
+.uvla-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding: 0.7rem 0.8rem;
+
+  & + & { padding-top: 0; }
+}
+
+.uvla-empty {
+  margin: 0;
+  padding: 0.7rem 0.8rem;
+  color: var(--p-text-muted-color);
+  font-size: 0.8125rem;
+}
+
+// ─── The solver choice, the info lines, and the configurations ────────────────
+.uvla-solver {
+  display: inline-flex;
+  margin-inline-start: auto;
+  border: 1px solid var(--p-content-border-color);
+  border-radius: 999px;
+  overflow: hidden;
+
+  button { padding: 0.15em 0.75em; border: 0; background: none; color: var(--p-text-muted-color); font: inherit; font-size: 0.75rem; cursor: pointer; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .uvla-solver--on { color: var(--p-text-color); background: var(--p-content-hover-background); }
+}
+
+.uvla-flags--info { border-inline-start-color: var(--p-content-border-color); .pi { color: var(--p-text-muted-color); } }
+
+.uvla-configs {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  padding: 0.9rem;
+  border: 1px solid var(--p-content-border-color);
+  border-radius: 0.6rem;
+
+  &__title { display: flex; align-items: center; gap: 0.45em; margin: 0; font-size: 0.875rem; font-weight: 600; cursor: pointer; list-style: none; &::-webkit-details-marker { display: none; } .pi { color: var(--p-primary-color); } }
+  &__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1.25rem; }
+  &__panel { display: flex; flex-direction: column; gap: 0.6rem; min-inline-size: 0; h4 { margin: 0; font-size: 0.8125rem; font-weight: 600; } }
+  &__pick { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+}
+
+// beside the editor there is little room: smaller figures, less between them, and what is not needed first is behind a button
+.uvla-info--compact {
+  gap: 0.75rem;
+
+  .uvla-report { gap: 0.6rem; }
+  .uvla-report__verdict { font-size: 1rem; }
+  .uvla-report__facts { gap: 0.15rem 1rem; font-size: 0.75rem; strong { font-size: 1.25rem; } }
+  .uvla-flags li { font-size: 0.75rem; }
+  .uvla-configs { padding: 0.6rem 0.7rem; }
+}
+.uvla-more > summary { cursor: pointer; font-size: 0.8125rem; color: var(--p-primary-color); padding-block: 0.2rem; }
+.uvla-configs > summary { padding: 0; }
+
+.uvla-views--small { margin-block-end: 0; button { padding: 0.2em 0.8em; font-size: 0.75rem; } }
+
+// ─── The switch between the map and the table ─────────────────────────────────
+.uvla-features { display: flex; flex-direction: column; min-block-size: 100%; }
+
+.uvla-views {
+  align-self: flex-start;
+  display: inline-flex;
+  margin-block-end: 0.75rem;
+  border: 1px solid var(--p-content-border-color);
+  border-radius: 999px;
+  overflow: hidden;
+
+  button { display: inline-flex; align-items: center; gap: 0.4em; padding: 0.3em 1em; border: 0; background: none; color: var(--p-text-muted-color); font: inherit; font-size: 0.8125rem; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--p-primary-color); outline-offset: -2px; }
+  .uvla-views--on { color: var(--p-text-color); background: var(--p-content-hover-background); }
+}
+
+// ─── Model information tab (the loading state) ────────────────────────────────
 .fm-info-panel {
   padding-top: 20px !important;
 }
@@ -915,7 +1041,9 @@ export default {
   }
 }
 
-.uvla-tab-icon { margin-right: 4px; }
+.uvla-tab-icon { margin-right: 0.3em; }
+.uvla-chip--link { cursor: pointer; }
+.uvla-chip--link:hover, .uvla-chip--link:focus-visible { outline: 1px solid var(--p-primary-color); }
 .uvla-panel--flush { padding: 0; }
 .uvla-divider-sm { margin-bottom: 8px; }
 

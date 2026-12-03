@@ -2,8 +2,7 @@ import { test, expect, describe, beforeAll, afterEach, afterAll } from 'vitest';
 import { setup, clear, teardown } from '../setup.js';
 import { createUser, setupFakeLinea, resetFakeLinea, teardownFakeLinea, fakeLinea } from '../support/world.js';
 import { lineaIo } from '../../linea/relay.js';
-import { emitToUser } from '../../agents/core/events.js';
-import { setIo } from '../../agents/core/events.js';
+import { emitRun, setIo } from '../../agents/core/events.js';
 
 beforeAll(setup);
 beforeAll(setupFakeLinea);
@@ -19,7 +18,7 @@ describe('what agents has instead of a socket server', () => {
     const user = await createUser('rl');
     setIo(lineaIo);
 
-    emitToUser(String(user._id), 'agent-run', { run: { _id: 'r1', status: 'running' } });
+    emitRun({ _id: 'r1', status: 'running', createdBy: user._id });
     await settle(() => fakeLinea().state.relayed.length > 0);
 
     expect(fakeLinea().state.relayed).toHaveLength(1);
@@ -32,7 +31,7 @@ describe('what agents has instead of a socket server', () => {
     const previous = process.env.LINEA_API_URL;
     process.env.LINEA_API_URL = 'http://127.0.0.1:9';
 
-    expect(() => emitToUser(String(user._id), 'agent-step', {})).not.toThrow();
+    expect(() => emitRun({ _id: 'r2', status: 'running', createdBy: user._id })).not.toThrow();
     await new Promise((r) => setTimeout(r, 100));
     process.env.LINEA_API_URL = previous;
   });

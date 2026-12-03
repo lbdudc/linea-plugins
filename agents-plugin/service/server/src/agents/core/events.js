@@ -61,26 +61,3 @@ export const emitProposal = (run, proposal) =>
     runId: String(run._id),
     proposal: typeof proposal.toObject === 'function' ? proposal.toObject() : proposal,
   });
-
-// Emit directly to a user room (used by playground jobs which run outside an agent run).
-export const emitToUser = (userId, event, payload) => {
-  if (!io || !userId) return;
-  io.to(String(userId)).emit(event, { ...payload, at: new Date() });
-};
-
-/**
- * Version tree change (created / updated / archived / merged). We push to the
- * creator so their sidebar refreshes without a poll. All-user broadcast could
- * come later if we introduce shared workspaces.
- */
-export const emitVersion = (version, event = 'version-updated') => {
-  if (!io || !version?.createdBy) return;
-  const room = String(version.createdBy);
-  const payload = {
-    versionId: String(version._id),
-    lineId:    String(version.lineId),
-    version:   typeof version.toObject === 'function' ? version.toObject() : version,
-    at:        new Date(),
-  };
-  io.to(room).emit(event, payload);
-};

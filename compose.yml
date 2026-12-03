@@ -7,7 +7,8 @@
 #                     It needs its settings (LINEA_API_URL, AGENTS_SERVICE_KEY, BOT_USER...): see agents-plugin/service/deploy/.env.example.
 #                     Leave it out with `docker compose up -d --build flamapy-server` if only the analysis is wanted.
 #
-# For LINEA in Docker, see linea/deploy/docker-compose.plugins.yml: the analysis service on LINEA's network.
+# LINEA starts these itself when a plugin is switched on in the Plugins view (`service` in each plugin.json). For LINEA in Docker, each plugin
+# the linea.compose.yml of this folder is what LINEA's compose file is run with, so that LINEA starts them itself.
 include:
   - path: analytics-plugin/service/compose.yml
   - path: agents-plugin/service/deploy/docker-compose.yml

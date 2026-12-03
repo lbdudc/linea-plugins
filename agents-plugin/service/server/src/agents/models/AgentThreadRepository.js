@@ -16,10 +16,16 @@ export default class AgentThreadRepository {
     return await AgentThread.findById(id);
   }
 
-  async listThreads({ agentType, lineId, userId }) {
+  // the threads about one run, or (without runId) the line's own, not those
+  async listThreads({ agentType, lineId, userId, runId }) {
     const query = buildScopeQuery({ lineId, agentType });
+    query['scope.runId'] = runId ?? null;
     if (userId) query.userId = userId;
     return await AgentThread.find(query).sort({ updatedAt: 'desc' });
+  }
+
+  async findRunThread({ runId, userId }) {
+    return await AgentThread.findOne({ agentType: 'knowledge', 'scope.runId': runId, userId }).sort({ updatedAt: 'desc' });
   }
 
   async touchThread(id) {

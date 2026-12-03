@@ -2,6 +2,7 @@ import { Container } from 'typedi';
 import AgentMemoryRepository from '../models/AgentMemoryRepository.js';
 import EmbeddingService, { cosineSimilarity } from './EmbeddingService.js';
 import { complete } from '../core/llm.js';
+import { forRun } from '../core/usage.js';
 
 // How many memories are injected into a run's system prompt. Kept small to stay
 // within the token budget — RAG picks the *most relevant* ones, not just recent.
@@ -105,31 +106,8 @@ export default class MemoryService {
         : '';
       return `Sync resolution "${body.title ?? 'merge conflict'}"${files ? ` touching ${files}` : ''}${shape}`;
     }
-    if (proposal.kind === 'fm_patch') {
-      const files = this.#fileBasenames(body.fileEdits ?? []);
-      const type = body.changeType ?? 'change';
-      const feature = body.featureName ? ` feature "${body.featureName}"` : '';
-      return `Harvest ${type}${feature}${files ? ` editing ${files}` : ''}`;
-    }
     if (proposal.kind === 'git_comment') {
       return `Sync advisory "${body.title ?? 'resolution plan'}"`;
-    }
-    if (proposal.kind === 'plan_approval') {
-      const cls = body.editClass ?? 'change';
-      const stats = body.plan?.stats;
-      const summary = stats
-        ? `${stats.migrate ?? 0} migrate · ${stats.regen ?? 0} regen · ${stats.skip ?? 0} skip`
-        : (body.title ?? 'family impact plan');
-      return `Consolidation plan (${cls}): ${summary}`;
-    }
-    if (proposal.kind === 'test_review') {
-      const sandbox = body.sandbox;
-      const summary = sandbox?.summary ?? body.summary ?? 'test review';
-      return `Consolidation test review: ${summary}`;
-    }
-    if (proposal.kind === 'deploy_approval') {
-      const count = body.eligibleProducts?.length ?? 0;
-      return `Consolidation deploy approval: ${count} product${count !== 1 ? 's' : ''} eligible`;
     }
     return `Proposal "${body.title ?? proposal.kind}" (${proposal.kind})`;
   };
@@ -143,7 +121,7 @@ export default class MemoryService {
       const decisionLabel = decision === 'approved' ? 'accepted' : decision === 'auto' ? 'auto-accepted' : 'rejected';
       const content = `${this.#describeProposal(proposal)} — ${decisionLabel}.`;
 
-      if (writeMode === 'auto' && !(await this.#shouldRecord(content))) return;
+      if (writeMode === 'auto' && !(await forRun(run._id, () => this.#shouldRecord(content)))) return;
 
       await this.repo.add({
         scope: target,
@@ -179,45 +157,25 @@ export default class MemoryService {
         } else {
           content = `Sync run completed with status: ${result.status ?? 'done'}.`;
         }
-      } else if (run.agentType === 'harvest') {
-        if (result.opened) {
-          const type = result.changeType ? `${result.changeType} ` : '';
-          content =
-            `Harvest MR opened: ${type}for feature "${result.featureName ?? 'change'}". ` +
-            `Files committed: ${result.filesCommitted?.length ?? 0}.`;
-        } else if (result.advisory) {
-          content = `Harvest produced advisory analysis for feature "${result.featureName ?? 'change'}".`;
-        } else if (result.blocked) {
-          content = `Harvest blocked: proposed FM change would break ${result.broken?.length ?? 0} product(s).`;
-        } else {
-          content = `Harvest run completed. Harvestable: ${result.harvestable}.`;
-        }
-      } else if (run.agentType === 'evolution') {
-        content = `Evolution ${result.mode ?? 'migration'} run fixed ${result.fixed ?? 0} product spec(s).`;
-      } else if (run.agentType === 'changeset') {
-        const cascade = result.cascade;
-        if (!cascade) return;
-        const parts = [];
-        if (cascade.migrate)    parts.push(`${cascade.migrate} migrated`);
-        if (cascade.clean)      parts.push(`${cascade.clean} clean`);
-        if (cascade.conflicted) parts.push(`${cascade.conflicted} conflict-resolved`);
-        if (cascade.failed)     parts.push(`${cascade.failed} failed`);
-        const cascadeSummary = parts.join(', ') || 'no cascade actions';
-        const sandbox = result.sandbox;
-        const sandboxNote =
-          sandbox && !sandbox.skipped && sandbox.tested > 0
-            ? ` Tests: ${sandbox.summary ?? `${sandbox.passed}/${sandbox.tested} passed`}.`
-            : '';
-        const autonomyNote = result.ledger?.memoryText
-          ? '' // memoryText already carries autonomy info; skip duplicating
-          : ` Autonomy: ${run.autonomyMode ?? 'semi'}.`;
-        content =
-          `ChangeSet ${result.editClass ?? ''} (${result.origin ?? 'manual'}): ${cascadeSummary}.${sandboxNote}${autonomyNote}`;
+      } else if (run.agentType === 'harvester') {
+        const mr = run.input?.mrNumber ? `!${run.input.mrNumber} "${run.input.mrTitle ?? ''}"` : 'a merge request';
+        content = result.issue
+          ? `Harvester judged ${mr} a ${result.verdict} for the line and opened issue #${result.issue.number} "${result.issue.title ?? ''}".`
+          : `Harvester judged ${mr} ${result.verdict ?? 'not for the line'}: no issue opened.`;
+      } else if (run.agentType === 'product-updater') {
+        const broken = (result.broken ?? []).map((b) => `${b.product} (${b.outcome})`);
+        content = `Product updater took line change !${result.mergeRequest ?? run.input?.mrNumber} to the products: ${result.clean?.length ?? 0} updated cleanly`
+          + `${broken.length ? `, broke: ${broken.join(', ')}` : ''}.`;
+      } else if (run.agentType === 'spl-evolver' || run.agentType === 'product-evolver') {
+        const issue = result.issue ? `#${result.issue.number} "${result.issue.title ?? ''}"` : 'an issue';
+        content = result.mergeRequest
+          ? `${run.agentType === 'spl-evolver' ? 'SPL' : 'Product'} evolver opened !${result.mergeRequest.number} for ${issue}.`
+          : `${run.agentType === 'spl-evolver' ? 'SPL' : 'Product'} evolver planned ${issue}: ${result.plan?.steps?.length ?? 0} step(s). ${result.plan?.summary ?? ''}`.trim();
       } else {
         return; // Other agents don't produce meaningful outcome facts yet.
       }
 
-      if (writeMode === 'auto' && !(await this.#shouldRecord(content))) return;
+      if (writeMode === 'auto' && !(await forRun(run._id, () => this.#shouldRecord(content)))) return;
 
       await this.repo.add({
         scope: target,
@@ -229,44 +187,6 @@ export default class MemoryService {
       });
     } catch {
       // Best-effort.
-    }
-  };
-
-  // Called when an operator triages a harvest candidate (dismiss / manually-harvested).
-  // Persists a line-scoped `lesson` so the next harvest run — and the recall preview —
-  // remember the operator already ruled on this kind of divergence, instead of the
-  // miner re-surfacing it and the LLM re-evaluating it from scratch. Best-effort.
-  // Returns the created memory's id (stored on the disposition so a restore can clean
-  // it up), or null when nothing was written. `snoozed` is skipped — it's a "later",
-  // not a lesson.
-  captureDisposition = async ({ lineId, signature, state, reason, note, mrUrl, files, suggestedType }) => {
-    try {
-      if (!lineId) return null;
-      if (state !== 'dismissed' && state !== 'manually-harvested') return null;
-
-      const fileList = (files ?? []).map((p) => (p ?? '').split('/').pop()).filter(Boolean);
-      const filesPhrase = fileList.length ? ` touching ${fileList.slice(0, 4).join(', ')}${fileList.length > 4 ? ` +${fileList.length - 4} more` : ''}` : '';
-      const typePhrase = suggestedType ? ` (miner suggested ${suggestedType})` : '';
-      const why = (reason ?? note ?? '').trim();
-
-      const content =
-        state === 'dismissed'
-          ? `Operator dismissed a recurring divergence${filesPhrase}${typePhrase}` +
-            `${why ? ` — reason: "${why}"` : ''}. Treat similar divergences as product-local; do not re-propose as a platform harvest.`
-          : `Operator handled a recurring divergence${filesPhrase}${typePhrase} manually` +
-            `${mrUrl ? ` (${mrUrl})` : ''}${why ? ` — note: "${why}"` : ''}. The platform may already carry this change; avoid re-proposing it.`;
-
-      const created = await this.repo.add({
-        scope: { lineId, productId: null },
-        agentType: 'harvest',
-        kind: 'lesson',
-        content,
-        sourceRunId: null,
-        ...(await this.#embedFields(content)),
-      });
-      return created?._id ?? null;
-    } catch {
-      return null; // Best-effort — never fail the disposition write because of memory.
     }
   };
 
@@ -295,38 +215,8 @@ export default class MemoryService {
     return ranked.map(({ memory }) => format(memory));
   };
 
-  // Top-K relevant memories WITH similarity scores — powers the UI recall preview.
-  // Returns plain objects: { _id, kind, agentType, content, createdAt, score }.
-  searchRelevant = async ({ lineId, productId, agentType, queryText, k = RAG_K }) => {
-    if (!lineId || !queryText?.trim()) return [];
-    const queryVec = this.embeddings.enabled ? await this.embeddings.embed(queryText, 'query') : null;
-    if (!queryVec) {
-      // No embeddings: return recent memories with a null score so the UI can
-      // still show "what would be recalled" (recency-only).
-      const recent = await this.repo.findByScope({ lineId, productId, limit: k });
-      return recent.map((m) => ({
-        _id: m._id,
-        kind: m.kind,
-        agentType: m.agentType,
-        content: m.content,
-        createdAt: m.createdAt,
-        score: null,
-      }));
-    }
-    const ranked = await this.#rank({ lineId, productId, agentType, queryVec, k });
-    return ranked.map(({ memory, score }) => ({
-      _id: memory._id,
-      kind: memory.kind,
-      agentType: memory.agentType,
-      content: memory.content,
-      createdAt: memory.createdAt,
-      score,
-    }));
-  };
-
   // Score the candidate pool against a query vector and return the top-K.
-  // `minScore` drops low-relevance matches (used for run injection); pass 0 to keep
-  // every scored candidate (used for the diagnostic UI recall preview).
+  // `minScore` drops low-relevance matches.
   #rank = async ({ lineId, productId, agentType, queryVec, k, minScore = 0, readScope = 'product_line' }) => {
     const candidates = await this.repo.findCandidates({
       lineId,
@@ -342,29 +232,6 @@ export default class MemoryService {
       .sort((a, b) => b.score - a.score)
       .slice(0, k);
   };
-
-  // List raw memory documents for a scope (used by REST/UI).
-  listForScope = async ({ lineId, productId, limit }) =>
-    this.repo.findByScope({ lineId, productId: productId || null, limit: limit || 50 });
-
-  // Manually add a memory entry authored by a human (kind defaults to 'lesson').
-  addManual = async ({ lineId, productId, kind = 'lesson', content, userId }) => {
-    if (!lineId || !content?.trim()) throw new Error('lineId and content are required');
-    const text = content.trim();
-    return this.repo.add({
-      scope: { lineId, productId: productId ?? null },
-      agentType: 'manual',
-      kind,
-      content: text,
-      sourceRunId: null,
-      ...(await this.#embedFields(text)),
-    });
-  };
-
-  deleteById = async (id) => this.repo.deleteById(id);
-
-  clearScope = async ({ lineId, productId }) =>
-    this.repo.deleteByScope({ lineId, productId: productId || null });
 }
 
 Container.set(MemoryService, new MemoryService());

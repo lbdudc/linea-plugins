@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Moves what agents owns out of the database it used to share with LINEA, into its own.
  *

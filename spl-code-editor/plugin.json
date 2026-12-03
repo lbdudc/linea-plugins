@@ -7,9 +7,9 @@
   },
   "version": "0.1.0",
   "description": {
-    "en": "Edit the files of a simple SPL in the browser, see which code belongs to which feature, and try a derivation without making a product.",
-    "es": "Edita en el navegador los ficheros de una SPL simple, mira qué código pertenece a qué feature y prueba una derivación sin crear un producto.",
-    "gl": "Edita no navegador os ficheiros dunha SPL simple, mira que código pertence a que feature e proba unha derivación sen crear un produto."
+    "en": "Edit the files of a simple SPL or a project in the browser, see which code belongs to which feature, and try a derivation without making a product.",
+    "es": "Edita en el navegador los ficheros de una SPL simple o de un proyecto, mira qué código pertenece a qué feature y prueba una derivación sin crear un producto.",
+    "gl": "Edita no navegador os ficheiros dunha SPL simple ou dun proxecto, mira que código pertence a que feature e proba unha derivación sen crear un produto."
   },
   "icon": "pi-code",
   "requires": {

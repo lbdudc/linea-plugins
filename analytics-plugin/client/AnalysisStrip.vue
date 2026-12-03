@@ -1,5 +1,7 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import Button from 'primevue/button'
+import Popover from 'primevue/popover'
 import { analysisFor } from './analysisStore'
 import Skeleton from 'primevue/skeleton'
 import Tag from 'primevue/tag'
@@ -16,9 +18,13 @@ const props = defineProps({
   isFeatureModel: { type: Boolean, default: false },
   loading: { type: Boolean, default: false },
   requestSave: { type: Function, default: null },
+  reveal: { type: Function, default: null },
+  owners: { type: Object, default: () => ({}) },
+  usage: { type: Object, default: () => ({ products: 0, features: {} }) },
 })
 
 const state = analysisFor(props.lineId)
+const more = ref(null)
 const flamapyResults = computed(() => state.flamapyResults)
 const metricsLoading = computed(() => state.metricsLoading)
 const modelInvalid = computed(() => (props.uvlInvalid ? 'yes' : state.modelInvalid))
@@ -54,21 +60,6 @@ const totalFeatures = computed(() => {
       <span class="fm-strip-metric__val fm-strip-metric__val--blue">{{ flamapyResults.coreFeatures?.length ?? 0 }}</span>
       <span class="fm-strip-metric__lbl">{{ $t('labels.core') }}</span>
     </div>
-    <div class="fm-strip-sep" />
-    <div class="fm-strip-metric">
-      <span class="fm-strip-metric__val fm-strip-metric__val--green">{{ flamapyResults.leafNumber ?? 0 }}</span>
-      <span class="fm-strip-metric__lbl">{{ $t('labels.leaf') }}</span>
-    </div>
-    <div class="fm-strip-sep" />
-    <div class="fm-strip-metric">
-      <span class="fm-strip-metric__val">{{ flamapyResults.maxDepth ?? '—' }}</span>
-      <span class="fm-strip-metric__lbl">{{ $t('labels.max_depth') }}</span>
-    </div>
-    <div class="fm-strip-sep" />
-    <div class="fm-strip-metric">
-      <span class="fm-strip-metric__val">{{ flamapyResults.averageBranchingFactor?.toFixed(2) ?? '—' }}</span>
-      <span class="fm-strip-metric__lbl">{{ $t('labels.avg_branching_factor') }}</span>
-    </div>
     <template v-if="flamapyResults.satisfiable !== undefined && flamapyResults.satisfiable !== null">
       <div class="fm-strip-sep" />
       <div class="fm-strip-metric">
@@ -81,6 +72,18 @@ const totalFeatures = computed(() => {
         <span class="fm-strip-metric__lbl">{{ $t('labels.satisfiable') }}</span>
       </div>
     </template>
+    <div class="fm-strip-sep" />
+    <Button text size="small" class="fm-strip-more" icon="pi pi-chevron-down" icon-pos="right" :label="$t('labels.more_metrics')" aria-haspopup="dialog" name="more-metrics" @click="more.toggle($event)" />
+    <Popover ref="more">
+      <dl class="fm-strip-more__list">
+        <div><dt>{{ $t('labels.leaf') }}</dt><dd>{{ flamapyResults.leafNumber ?? 0 }}</dd></div>
+        <div><dt>{{ $t('labels.max_depth') }}</dt><dd>{{ flamapyResults.maxDepth ?? '—' }}</dd></div>
+        <div><dt>{{ $t('labels.avg_branching_factor') }}</dt><dd>{{ flamapyResults.averageBranchingFactor?.toFixed(2) ?? '—' }}</dd></div>
+        <div v-if="flamapyResults.homogeneity != null"><dt>{{ $t('labels.homogeneity') }}</dt><dd>{{ flamapyResults.homogeneity.toFixed(3) }}</dd></div>
+        <div v-if="flamapyResults.variability"><dt>{{ $t('labels.variability') }}</dt><dd>{{ flamapyResults.variability[0]?.toFixed(2) }}–{{ flamapyResults.variability[1]?.toFixed(2) }}</dd></div>
+        <div v-if="flamapyResults.estimatedConfigurations != null"><dt>{{ $t('labels.estimated_configurations') }}</dt><dd>{{ flamapyResults.estimatedConfigurations }}</dd></div>
+      </dl>
+    </Popover>
     <template v-if="isAnalysisDegraded">
       <div class="fm-strip-sep" />
       <Tag class="fm-strip-degraded-badge" v-tooltip.bottom="$t('error_messages.large_model_partial_analysis')">
@@ -144,6 +147,17 @@ const totalFeatures = computed(() => {
   margin-right: 14px;
   flex-shrink: 0;
   background: var(--p-content-hover-background);
+}
+
+.fm-strip-more__list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35em;
+  margin: 0;
+
+  div { display: flex; justify-content: space-between; gap: 1.5em; }
+  dt { color: var(--p-text-dim-color); font-size: smaller; text-transform: uppercase; letter-spacing: 0.05em; }
+  dd { margin: 0; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 }
 
 .fm-strip-invalid {

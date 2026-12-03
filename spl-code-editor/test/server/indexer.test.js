@@ -24,6 +24,7 @@ const fakeCore = (repo) => ({
     if (url.pathname.endsWith('/repo')) return { id: 7 }
     if (url.pathname.endsWith('/branch')) return { lastCommit: { id: repo.commit } }
     if (url.pathname.endsWith('/files')) return Object.keys(repo.files)
+    if (url.pathname.endsWith('/compare')) { if (!repo.diff) throw Object.assign(new Error('nope'), { status: 404 }); return { files: repo.diff } }
     if (url.pathname.endsWith('/file')) {
       const text = repo.files[url.searchParams.get('path')]
       if (text === undefined) throw Object.assign(new Error('nope'), { status: 404 })
@@ -83,4 +84,49 @@ test('a file over the size limit is not indexed', async () => {
   const { indexer, models } = setup({ commit: 'c1', files: { 'big.java': A + 'x'.repeat(9 * 1024) } })
   await indexer.ensure({ auth: 't', lineId: 'L', ref: 'main' })
   expect(models.Annotation.rows).toHaveLength(0)
+})
+
+test('a new commit reads only the files it changed, and forgets the ones it deleted', async () => {
+  const repo = { commit: 'c1', files: { 'a.java': A, 'b.java': A.replace('x', 'q'), 'c.java': A.replace('x', 'w') } }
+  const { indexer, core } = setup(repo)
+  await indexer.ensure({ auth: 't', lineId: 'L', ref: 'main' })
+  repo.commit = 'c2'
+  repo.files['a.java'] = '/*% if (feature.y) { %*/\nz\n/*% } %*/\n'
+  delete repo.files['c.java']
+  repo.diff = [{ oldPath: 'a.java', newPath: 'a.java', status: 'modified' }, { oldPath: 'c.java', newPath: 'c.java', status: 'deleted' }]
+  core.gets.length = 0
+  const result = await indexer.ensure({ auth: 't', lineId: 'L', ref: 'main' })
+  expect(result).toMatchObject({ incremental: true, reparsed: 1, removed: 1 })
+  expect(core.gets.some((p) => p.includes('/files'))).toBe(false)
+  expect(core.gets.filter((p) => p.includes('/file?')).map((p) => new URL(p, 'http://x').searchParams.get('path')).filter((p) => p !== 'src/platform/config.json')).toEqual(['a.java'])
+  expect(Object.keys(await indexer.byFeature({ lineId: 'L', ref: 'main' })).sort()).toEqual(['q', 'y'])
+})
+
+test('two indexings of the same ref at once do not duplicate the annotations', async () => {
+  const { indexer, models } = setup({ commit: 'c1', files: { 'a.java': A } })
+  await Promise.all([indexer.ensure({ auth: 't', lineId: 'L', ref: 'main' }), indexer.ensure({ auth: 't', lineId: 'L', ref: 'main', force: true })])
+  expect(models.Annotation.rows).toHaveLength(1)
+})
+
+test('a file that grew over the size limit leaves the index', async () => {
+  const repo = { commit: 'c1', files: { 'a.java': A } }
+  const { indexer, models } = setup(repo)
+  await indexer.ensure({ auth: 't', lineId: 'L', ref: 'main' })
+  repo.commit = 'c2'
+  repo.files['a.java'] = A + 'x'.repeat(9 * 1024)
+  await indexer.ensure({ auth: 't', lineId: 'L', ref: 'main' })
+  expect(models.Annotation.rows).toHaveLength(0)
+})
+
+test('other delimiters in config.json parse every file again, although no file changed', async () => {
+  const repo = { commit: 'c1', files: { 'a.java': '//% if (feature.x) { %//\ncode\n//% } %//\n' } }
+  const { indexer } = setup(repo)
+  await indexer.ensure({ auth: 't', lineId: 'L', ref: 'main' })
+  expect(await indexer.byFeature({ lineId: 'L', ref: 'main' })).toEqual({})
+  repo.commit = 'c2'
+  repo.files['src/platform/config.json'] = JSON.stringify({ delimiters: [{ extension: ['java'], start: '//%', end: '%//' }] })
+  repo.diff = [{ oldPath: 'src/platform/config.json', newPath: 'src/platform/config.json', status: 'added' }]
+  const result = await indexer.ensure({ auth: 't', lineId: 'L', ref: 'main' })
+  expect(result.incremental).toBe(false)
+  expect(Object.keys(await indexer.byFeature({ lineId: 'L', ref: 'main' }))).toEqual(['x'])
 })

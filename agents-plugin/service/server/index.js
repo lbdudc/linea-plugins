@@ -1,4 +1,6 @@
 
+// first: the certificates the system trusts (an antivirus or proxy that re-signs HTTPS otherwise breaks every call to the AI)
+import './src/systemCa.js';
 import express from 'express';
 import bodyParser from 'body-parser';
 import logger from 'morgan';
@@ -15,19 +17,14 @@ import { lineaIo } from './src/linea/relay.js';
 import { onError } from './src/rest/common/onError.js';
 
 import { agentRouter } from './src/agents/index.js';
+import './src/agents/definitions/index.js'; // registers the agents
 import eventsRouter from './src/rest/routers/eventsRouter.js';
 import lineasRouter from './rutas/lineasRouter.js';
-import lineaRouter from './rutas/lineaRouter.js';
 import productosRouter from './rutas/productosRouter.js';
-import despliegueRouter from './rutas/despliegueRouter.js';
 import { setIo } from './src/agents/core/events.js';
 import AgentRunner from './src/agents/core/AgentRunner.js';
-import { wireDomainSubscribers } from './src/agents/triggers/domainSubscriber.js';
 import { startScheduler } from './src/agents/triggers/scheduler.js';
-import { runReconcileSweep, startReconcileSweep } from './src/agents/triggers/reconcileSync.js';
-import { renameLegacyKinds } from './src/agents/models/legacyKinds.js';
-import { wirePushSubscriber } from './src/agents/triggers/pushSubscriber.js';
-import { startPushHookSync } from './src/agents/triggers/pushHooks.js';
+import { wirePushTrigger } from './src/agents/triggers/pushTrigger.js';
 
 dotenv.config();
 
@@ -55,8 +52,6 @@ if (!fs.existsSync(directoryPath)) {
 const port = process.env.PORT || 3001;
 const mongoUrl = process.env.mongoUrl;
 
-const backgroundTriggersOn = (process.env.AGENTS_BACKGROUND_TRIGGERS ?? 'off').trim().toLowerCase() === 'on';
-
 export const app = express();
 app.set('trust proxy', 1);
 
@@ -68,14 +63,12 @@ app.use(logger('dev'));
 app.use(bodyParser.json({ limit: '512kb', verify: (req, res, buf) => { req.rawBody = buf; } }));
 
 app.get('/api/agents/health', (req, res) => {
-  res.status(200).json({ status: 'ok', backgroundTriggers: backgroundTriggersOn ? 'on' : 'off' });
+  res.status(200).json({ status: 'ok' });
 });
 
 app.use('/api/events', eventsRouter);
 app.use('/api/agents', lineasRouter);
-app.use('/api/agents', lineaRouter);
 app.use('/api/agents', productosRouter);
-app.use('/api/agents', despliegueRouter);
 app.use('/api/agents', agentRouter);
 
 app.use(onError);
@@ -86,19 +79,13 @@ dataSource
   .connect({ url: mongoUrl })
   .then(async () => {
     setIo(lineaIo);
-    await renameLegacyKinds().then((n) => n && console.log(`[agents] renamed ${n} record(s) made before agents left GitLab`)).catch((e) => console.warn('[agents] could not rename old records:', e?.message ?? e));
-    if (backgroundTriggersOn) {
-      wireDomainSubscribers();
-      wirePushSubscriber();
-      startScheduler();
-      await Container.get(AgentRunner).recover();
-      await runReconcileSweep();
-      startReconcileSweep();
-      startPushHookSync();
-      console.log('[agents] initialized');
-    } else {
-      console.log('[agents] background triggers disabled (AGENTS_BACKGROUND_TRIGGERS!=on) — the relay to LINEA is wired, nothing else started. See index.js.');
-    }
+    // what was left half done when the service stopped goes on
+    await Container.get(AgentRunner).recover();
+    // the four agents work from LINEA: what is merged (right away, when LINEA tells of the push) and the issues, as often as each
+    // line's settings say
+    wirePushTrigger();
+    startScheduler();
+    console.log('[agents] initialized');
 
     server = httpSrv.listen(port, '0.0.0.0');
     server.on('error', (error) => {

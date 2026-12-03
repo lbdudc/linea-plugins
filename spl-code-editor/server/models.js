@@ -35,4 +35,5 @@ export const IndexState = define('SplCodeEditorIndexState', 'splCodeEditor_index
   ref: { type: String, required: true },
   repositoryId: { type: String },
   commitSha: { type: String },
+  delimiters: { type: String },
 }, [{ lineId: 1, ref: 1 }, { repositoryId: 1 }]);

@@ -1,8 +1,7 @@
 # The analysis service of the analytics plugin. Run alone (docker compose up -d --build) it is on http://localhost:8000, where the
-# LINEA of a laptop looks for it (FLAMAPY_API_URL); inside LINEA's own compose project (plugins/compose.yml) it is `splalm-flamapy:8000`.
+# LINEA of a laptop looks for it (FLAMAPY_API_URL); LINEA starts it itself from the Plugins view (`service` in plugin.json); in LINEA's Docker deployment the linea.compose.yml of this repository lets LINEA start it.
 services:
   flamapy-server:
-    container_name: splalm-flamapy
     build:
       context: .
     ports:

@@ -4,219 +4,14 @@
  */
 import { describe, it, expect } from 'vitest';
 
-// ─── fmAnalysis ──────────────────────────────────────────────────────────────
-import {
-  extractFeaturesFromModel,
-  computeMandatoryFeatures,
-  findCouplingSmells,
-  computePortfolioAnomalies,
-  computePairCoverage,
-} from '../../agents/tools/fmAnalysis.js';
-import { parseFeatureModel } from '../../linea/featureModel.js';
-
 // ─── sync ────────────────────────────────────────────────────────────────────
 import { classifyLogs, classifyFiles } from '../../agents/tools/sync.js';
 
-// ─── AgentPolicy.mergePolicy ──────────────────────────────────────────────────
-import { mergePolicy, POLICY_DEFAULTS } from '../../agents/models/AgentPolicy.js';
 import { mergeConfig, CONFIG_DEFAULTS } from '../../agents/models/AgentConfig.js';
 import { cosineSimilarity } from '../../agents/memory/EmbeddingService.js';
 
 // ─── proposalVersions ────────────────────────────────────────────────────────
 import { withRecordedVersion, restoredBody } from '../../agents/core/proposalVersions.js';
-
-// ═════════════════════════════════════════════════════════════════════════════
-// extractFeaturesFromModel
-// ═════════════════════════════════════════════════════════════════════════════
-describe('extractFeaturesFromModel', () => {
-  it('extracts identifiers from a UVL model, skipping keywords', () => {
-    const modelStr = `
-namespace MyLine
-features
-  Root {abstract}
-    mandatory
-      Auth
-    optional
-      Analytics
-`;
-    const features = extractFeaturesFromModel({ modelStr, type: 'UVL' });
-    expect(features).toContain('Root');
-    expect(features).toContain('Auth');
-    expect(features).toContain('Analytics');
-    expect(features).not.toContain('features');
-    expect(features).not.toContain('mandatory');
-    expect(features).not.toContain('optional');
-    expect(features).not.toContain('namespace');
-  });
-
-  it('extracts names from an XML model', () => {
-    const modelStr = `<FeatureModel>
-  <Feature name="Root">
-    <Feature name="Auth"/>
-    <Feature name="DarkMode"/>
-  </Feature>
-</FeatureModel>`;
-    const features = extractFeaturesFromModel({ modelStr, type: 'XML' });
-    expect(features).toContain('Root');
-    expect(features).toContain('Auth');
-    expect(features).toContain('DarkMode');
-  });
-
-  it('defaults to UVL parsing when type is omitted', () => {
-    const modelStr = 'features\n  Root\n    optional\n      Beta';
-    const features = extractFeaturesFromModel({ modelStr });
-    expect(features).toContain('Root');
-    expect(features).toContain('Beta');
-    expect(features).not.toContain('features');
-  });
-});
-
-// ═════════════════════════════════════════════════════════════════════════════
-// findCouplingSmells
-// ═════════════════════════════════════════════════════════════════════════════
-describe('computeMandatoryFeatures', () => {
-  it('devuelve las features implicadas por una selección vacía', () => {
-    const model = parseFeatureModel({
-      content: `namespace MandatoryLine
-features
-  Root {abstract}
-    mandatory
-      Auth
-    optional
-      Analytics
-`,
-      type: 'UVL',
-    });
-
-    const { voidModel, mandatory } = computeMandatoryFeatures({ model });
-
-    expect(voidModel).toBe(false);
-    expect(mandatory).toContain('Root');
-    expect(mandatory).toContain('Auth');
-    expect(mandatory).not.toContain('Analytics');
-  });
-
-  it('marca voidModel cuando el modelo no admite ninguna configuración válida', () => {
-    const model = parseFeatureModel({
-      content: `namespace VoidLine
-features
-  Root {abstract}
-    alternative
-      A
-      B
-constraints
-  A & B
-`,
-      type: 'UVL',
-    });
-
-    const { voidModel, mandatory } = computeMandatoryFeatures({ model });
-
-    expect(voidModel).toBe(true);
-    expect(mandatory).toEqual([]);
-  });
-});
-
-describe('findCouplingSmells', () => {
-  it('returns a pair that is always co-selected', () => {
-    const verdicts = [
-      { features: ['Auth', 'Analytics'] },
-      { features: ['Auth', 'Analytics', 'DarkMode'] },
-    ];
-    const smells = findCouplingSmells(['Auth', 'Analytics', 'DarkMode'], verdicts);
-    expect(smells).toContainEqual(['Auth', 'Analytics']);
-  });
-
-  it('does not flag a pair that appears separately', () => {
-    const verdicts = [
-      { features: ['Auth'] },
-      { features: ['Analytics'] },
-      { features: ['Auth', 'Analytics'] },
-    ];
-    const smells = findCouplingSmells(['Auth', 'Analytics'], verdicts);
-    expect(smells).toHaveLength(0);
-  });
-
-  it('returns empty list when there are no products', () => {
-    expect(findCouplingSmells(['Auth', 'Analytics'], [])).toHaveLength(0);
-  });
-});
-
-// ═════════════════════════════════════════════════════════════════════════════
-// computePortfolioAnomalies
-// ═════════════════════════════════════════════════════════════════════════════
-describe('computePortfolioAnomalies', () => {
-  const allFmFeatures = ['Root', 'Auth', 'Analytics', 'DarkMode', 'Beta'];
-  const mandatory = ['Root'];
-
-  it('identifies stranded features (in FM but no product selects)', () => {
-    const validVerdicts = [
-      { features: ['Root', 'Auth'] },
-      { features: ['Root', 'Analytics'] },
-    ];
-    const { stranded } = computePortfolioAnomalies({ allFmFeatures, validVerdicts, mandatory });
-    expect(stranded).toContain('DarkMode');
-    expect(stranded).toContain('Beta');
-    expect(stranded).not.toContain('Root');
-    expect(stranded).not.toContain('Auth');
-  });
-
-  it('identifies zombie optionals (optional in FM, every valid product selects)', () => {
-    const validVerdicts = [
-      { features: ['Root', 'Auth', 'Analytics'] },
-      { features: ['Root', 'Auth', 'Analytics', 'DarkMode'] },
-    ];
-    const { zombieOptionals } = computePortfolioAnomalies({ allFmFeatures, validVerdicts, mandatory });
-    expect(zombieOptionals).toContain('Auth');
-    expect(zombieOptionals).toContain('Analytics');
-    expect(zombieOptionals).not.toContain('Root');
-    expect(zombieOptionals).not.toContain('DarkMode');
-  });
-
-  it('returns selectedFeatures as a Set of all features used by valid products', () => {
-    const validVerdicts = [{ features: ['Root', 'Auth'] }];
-    const { selectedFeatures } = computePortfolioAnomalies({ allFmFeatures, validVerdicts, mandatory });
-    expect(selectedFeatures.has('Root')).toBe(true);
-    expect(selectedFeatures.has('Auth')).toBe(true);
-    expect(selectedFeatures.has('Beta')).toBe(false);
-  });
-
-  it('returns empty stranded and zombieOptionals when there are no valid products', () => {
-    const { stranded, zombieOptionals } = computePortfolioAnomalies({
-      allFmFeatures,
-      validVerdicts: [],
-      mandatory,
-    });
-    expect(stranded).toHaveLength(allFmFeatures.length - mandatory.length);
-    expect(zombieOptionals).toHaveLength(0);
-  });
-});
-
-// ═════════════════════════════════════════════════════════════════════════════
-// computePairCoverage
-// ═════════════════════════════════════════════════════════════════════════════
-describe('computePairCoverage', () => {
-  it('counts all unique pairs from a single product', () => {
-    const sets = [new Set(['A', 'B', 'C'])];
-    const { coveredPairs, totalPairs } = computePairCoverage(['A', 'B', 'C'], sets);
-    // 3 features → 3 pairs: A-B, A-C, B-C
-    expect(totalPairs).toBe(3);
-    expect(coveredPairs.size).toBe(3);
-  });
-
-  it('merges pairs across multiple products without double-counting', () => {
-    const sets = [new Set(['A', 'B']), new Set(['B', 'C'])];
-    const { coveredPairs, totalPairs } = computePairCoverage(['A', 'B', 'C'], sets);
-    expect(totalPairs).toBe(3);
-    expect(coveredPairs.size).toBe(2); // A-B and B-C; A-C not covered
-    expect(coveredPairs.has(['A', 'C'].sort().join('\x00'))).toBe(false);
-  });
-
-  it('returns 0 covered pairs for an empty product set', () => {
-    const { coveredPairs } = computePairCoverage(['A', 'B'], []);
-    expect(coveredPairs.size).toBe(0);
-  });
-});
 
 // ═════════════════════════════════════════════════════════════════════════════
 // classifyLogs
@@ -329,41 +124,6 @@ describe('classifyFiles', () => {
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
-// mergePolicy
-// ═════════════════════════════════════════════════════════════════════════════
-describe('mergePolicy', () => {
-  it('uses system defaults when no product or line policy provided', () => {
-    const policy = mergePolicy(null, null);
-    expect(policy).toEqual(POLICY_DEFAULTS);
-  });
-
-  it('uses line values over defaults', () => {
-    const line = { criticality: 'critical', modes: { sync: 'automatic' } };
-    const policy = mergePolicy(null, line);
-    expect(policy.criticality).toBe('critical');
-    expect(policy.modes.sync).toBe('automatic');
-    expect(policy.modes.harvest).toBe('semi');
-  });
-
-  it('uses product values over line values', () => {
-    const line = { criticality: 'critical', modes: { sync: 'automatic' } };
-    const product = { criticality: 'normal', modes: { sync: 'propose_and_wait' } };
-    const policy = mergePolicy(product, line);
-    expect(policy.criticality).toBe('normal');
-    expect(policy.modes.sync).toBe('manual');
-  });
-
-  it('falls through partial product to line for unspecified modes', () => {
-    const line = { modes: { harvest: 'automatic' } };
-    const product = { modes: { sync: 'automatic' } };
-    const policy = mergePolicy(product, line);
-    expect(policy.modes.sync).toBe('automatic');
-    expect(policy.modes.harvest).toBe('automatic');
-    expect(policy.modes.evolution).toBe('semi');
-  });
-});
-
-// ═════════════════════════════════════════════════════════════════════════════
 // mergeConfig
 // ═════════════════════════════════════════════════════════════════════════════
 describe('mergeConfig', () => {
@@ -380,12 +140,14 @@ describe('mergeConfig', () => {
     expect(config.triggers.schedule).toBeNull();
   });
 
-  it('uses product values over line values', () => {
-    const line = { enabled: false, instructions: 'line note' };
-    const product = { enabled: true, instructions: 'product note' };
+  it("uses product values over line values, and adds the product's instructions to the line's", () => {
+    const line = { enabled: false, instructions: 'line note', model: 'claude-sonnet-5-5' };
+    const product = { enabled: true, instructions: 'product note ', model: 'local-coder' };
     const config = mergeConfig(product, line);
     expect(config.enabled).toBe(true);
-    expect(config.instructions).toBe('product note');
+    expect(config.instructions).toBe('line note\n\nproduct note');
+    expect(config.model).toBe('local-coder');
+    expect(mergeConfig({ model: null }, line).model).toBe('claude-sonnet-5-5');
   });
 
   it('deep-merges defaultInput with product winning per key', () => {

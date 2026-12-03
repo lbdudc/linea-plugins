@@ -1,113 +1,86 @@
-# `server/src/agents` — the LINEA agent subsystem
+# `server/src/agents` — the four agents
 
-This folder is the **entire** agent ecosystem. It runs **in-process** inside the
-existing LINEA Express server, but it is a self-contained module so you can always
-tell what is "LINEA proper" from what is "the new agent part".
+Four agents keep a Software Product Line (the line, or SPL) and its products in step. They work on **issues** of the git host, always
+**through LINEA** (agents never talks to the host), and **a person decides in each issue**: the agents propose, people choose with a label
+or a comment.
 
-See `docs/mcp/ideas/agent-ecosystem-plan.md` for the full plan.
+```
+              Product updater (SPL → products)
+        ┌──────────────────────────────────────────┐
+  ⟲ SPL evolver      SPL                       Product      ⟲ Product evolver
+        └──────────────────────────────────────────┘
+               Harvester (products → SPL)
+```
 
-## The boundary rule
+| Agent | Starts when | Does | The person, in the issue |
+|---|---|---|---|
+| **Harvester** (`harvester`) | a merge request is merged into a product's main | decides whether the line should take the change; if so, opens an issue on the line | `harvest::accepted`, or closes it |
+| **Product updater** (`product-updater`) | a merge request is merged into the line | generates every product again; one that breaks gets an issue, and for conflicts the resolver (`sync`) posts a fix there | `update::approved` applies it, a comment refines it, `update::rejected` (or closing) drops it |
+| **SPL evolver** (`spl-evolver`) | an issue of the line labelled `agent::evolve`, or a harvest the line accepted | posts a plan in the issue; once approved, writes the change on a branch and opens a merge request that closes the issue | `plan::approved`, or a comment and it plans again |
+| **Product evolver** (`product-evolver`) | an issue of a product labelled `agent::evolve` | the same, on the product | the same |
 
-> `agents/` **may import** from `model/services`, `model/connectors`, and
-> `model/entities` (to read the SPL and run the deterministic cores).
-> The existing server code **must never import** from `agents/`.
+They involve one another through the git host: an SPL evolver's merge request, once merged, is what the Product updater takes to the
+products; a Product evolver's, once merged, is what the Harvester looks at; an issue the Harvester opened and a person accepted is what the
+SPL evolver plans.
 
-The existing server touches agents at exactly one seam today — the composition
-root, `server/index.js`, which:
+## How they start
 
-1. imports `{ initAgents, agentRouter }` from `./src/agents/index.js`,
-2. mounts the router with `app.use('/api/agents', agentRouter)`, and
-3. calls `initAgents({ io })` once after the DB connects (wires Socket.IO + runs
-   the boot recovery sweep).
+- **A push to main** of a product or of the line (a merge): LINEA tells this service (`git:pushed`, on `/api/events`) and the agent for
+  it looks at once (`triggers/pushTrigger.js`).
+- **On their own, as each line's settings say** (set on the Agents pages; `models/LineSettings.js`): by default every hour at what was
+  merged (Harvester, Product updater) and every half hour at the issues (evolvers, the fixes in the products' issues). A look only reads
+  through LINEA and starts what is due; it is a fallback for what people do on the host itself, since a merge and an action from the
+  pages wake the agent at once. `triggers/scheduler.js` ticks every minute as `BOT_USER`; `AGENTS_SCHEDULER=off` stops it.
+- **The evolvers' review**, when the line turns it on: every few days the SPL evolver reviews the line and the Product evolver each
+  product, and suggest improvements as issues waiting on a person (`evolver::suggestion`); `agent::evolve` hands one over.
+- **By hand**, from each agent's page in LINEA (`POST /api/agents/scan { agent, lineId? }`).
 
-The `rest/` and `model/` layers contain **no** imports of `agents/`. A future seam
-arrives in Phase 1+, when `ProductService` will emit a domain event that enqueues a
-run — until then the services are untouched.
+Every look asks LINEA what was merged and how the issues stand, and starts only what has not been done: a push that arrives twice, or a
+look right after another, starts nothing.
 
-Delete this folder and remove the `index.js` seam and LINEA runs exactly as before.
+## The language they write in
+
+What the agents write on the git host (issues, plans, fixes, comments, merge requests) and their notifications is in the line's
+language, a setting of the line (`language`: en, es, gl; English by default): the fixed words are in `definitions/words.js`, and the
+model is told the language with the line's instructions (`writeIn`). It is one language per line, not each reader's, since the whole
+team reads it on the host. The labels stay in English in every language: they are what the agents read.
+
+## What they spend on the AI
+
+Every call to the model adds its tokens to the run it was made for (`core/usage.js`: the runner runs each step for its run), and a
+run shows them; so does what the agents remember of a run, and the chat about it. The chat about a whole line counts for the line
+(`models/AiUsage.js`). A line's month is the sum of both; its settings can set a monthly limit (`budget.monthlyTokens`, 0 for none,
+cache reads not counted). Past it, nothing starts by itself until the next month (timed looks, reviews, pushes); a person can still
+ask an agent from its page.
+
+## The conversation in an issue
+
+The agents write on the host as the person they act for, so their comments carry that person's name. What tells them apart is a line
+nobody reads at the top of each one (`<!-- linea:<agent> ... -->`); what a person said is what comes after the last of those, and what
+they decide is a label (`issues/issueLoop.js`).
+
+A person can decide on the issue itself or from the issue's panel in LINEA's Agents pages (`POST /api/agents/issues/:kind/:id/:number/act`,
+`issues/issueActions.js`): approve, reject, hand to an evolver, comment, close. Each is the same label or comment, written through LINEA
+as that person, after which the agent that has the issue looks at once. What was done from the pages is kept (`models/IssueAction.js`)
+so the panel can tell it among the comments; label changes made on the host itself are not, since LINEA does not pass them on.
 
 ## Layout
 
 ```
-agents/
-├── core/          runner, approval gate, registry, shared LLM loop, socket events
-├── definitions/   one file per agent (the "what" — declarative step lists)
-├── tools/         the agents' callable tools (the "how" — wrap services + LINEA's git API)
-├── models/        Mongoose schemas + repositories owned by this module
-├── triggers/      webhook + scheduler intake
-├── rest/          agentController + agentRouter
-├── sync/          sync-specific LLM resolution loop + refinement service
-├── harvest/       harvest-specific LLM proposal loop + refinement service
-├── knowledge/     multi-turn conversational Q&A service (not a registered agent)
-├── memory/        per-scope durable memory service
-└── playground/    sandbox test + zip-download service for proposal review
+definitions/   the agents: harvesterAgent, productUpdaterAgent, evolverAgents (SPL and Product), syncAgent (the resolver), and the
+               words each writes on the host (*Issue.js)
+triggers/      what starts them: pushTrigger, harvesterScan, issueWatch; actors (who they act as)
+issues/        the conversation in an issue (issueLoop) and the issues of each agent for the pages (agentIssues)
+core/          the run engine: AgentRunner (steps, pauses, recovery after a restart), the durable tool loop, the LLM, events to the pages
+knowledge/     the chat about a piece of work (it reads the run)
+sync/, tools/  the resolver's parts, and what the agents read through LINEA (feature model, products, repositories)
+models/        runs, memory, configuration, threads (Mongo, this service's own database)
+rest/          the API the pages call
 ```
 
-System prompts are inline `SYSTEM_PROMPT` constants inside each definition file —
-there is no separate `prompts/` directory.
+## Adding an agent
 
-## The one discipline
-
-Every agent names a **deterministic core** (`completeFeatureSelection`,
-`generateActions`, branch-SHA compare, the `Log` i18n keys) and re-validates anything
-the LLM proposes against it. Claude explains and proposes; `spl-js-engine` and git host
-decide.
-
-## Registered agents (7 total)
-
-| Agent | Scope | Kind | Description |
-|-------|-------|------|-------------|
-| `line-health` | line | LLM + git host | Unified health report: product validity, FM anomalies, 1-wise/2-wise coverage, git host anti-patterns. Scheduler-capable. |
-| `sync` | product | LLM + git host | Diagnose sync conflict; propose + commit resolution |
-| `harvest` | product | LLM + git host | Detect product customizations; propose SPL uplift MR |
-| `evolution` | line | LLM | Scan products against FM; propose spec patches (migration) or preview impact |
-| `fm-constraint-advisor` | line | LLM + git host | Propose validated UVL constraints for coupling smells; opens line MR |
-| `feature-location` | line | LLM + git host | Locate a feature's platform footprint; optionally propose `@feature` annotations |
-| `variant-miner` | line | LLM | Cluster product divergences by shared generator-owned files; rank candidate harvests. Scheduler-capable. |
-
-`line-health` consolidates the former `spl-health-snapshot`, `steward`, `fm-health`,
-and `coverage-analysis` agents. The scheduler (triggers/scheduler.js) now enqueues
-`line-health` and is configured via `HEALTH_INTERVAL_MS`.
-
----
-
-## Scheduled bot setup
-
-The scheduler (`triggers/scheduler.js`) fires `line-health` automatically for every
-enrolled line. It is disabled by default and opt-in via env vars.
-
-### Environment variables
-
-| Variable | Required | Example | Notes |
-|----------|----------|---------|-------|
-| `HEALTH_INTERVAL_MS` | Yes (to enable) | `604800000` | Run interval in ms. `604800000` = weekly. Not set → scheduler is disabled. |
-| `BOT_USER` | No | `linea-bot` | A LINEA username (one that has signed in to LINEA at least once). Falls back to each line's owner when not set. |
-
-### How the bot user works
-
-Background work (the scheduler, pushes, the reconcile sweep) has no person at the keyboard, so it acts as a **LINEA user**: agents calls LINEA's API
-as that user (`Authorization: Service <key>` + `X-Act-As: <username>`) and LINEA reads and writes the repositories with *their* access, on whatever git
-host it is configured with. Agents never sees a git token.
-
-- **`BOT_USER` is set** → all scheduled and push-triggered runs are attributed to that user.
-- **`BOT_USER` is not set** → each run falls back to the line's owner. If a line has no owner the run is skipped with a warning.
-
-### Creating a bot user
-
-1. **Create an account** for the bot (e.g. `linea-bot`) on the git host LINEA uses, with at least *Reporter* access on the lines and *Maintainer*
-   on the products (it asks LINEA to register their push hooks).
-2. **Sign in to LINEA once** as that account so LINEA knows it.
-3. **Set the env vars** in `server/.env`:
-   ```env
-   HEALTH_INTERVAL_MS=604800000
-   BOT_USER=linea-bot
-   ```
-4. **Restart the server** (or the Docker container):
-   ```bash
-   docker compose up -d --force-recreate server
-   ```
-
-On startup you will see:
-```
-[agents] scheduler enabled: line-health every 604800000ms (BOT_USER=linea-bot)
-```
+A definition is `{ type, title, description, scope: 'line' | 'product', steps: [{ name, kind, run(ctx) }] }`, registered with
+`registerAgent` and imported from `definitions/index.js`. A step returns `{ output }` (recorded) and, the last one, `{ result }`. What it
+needs from the git host goes through `linea/issues.js` and `linea/repo.js`. Then give it its trigger, its entry in `issues/agentIssues.js`
+and `rest/agentController.js` (`AGENT_TYPES`), and its place in the pages (`client/agents/agentsCatalog.js`).

@@ -5,8 +5,13 @@ import { validateProductFm } from './syncValidation.js';
 import AgentRunRepository from '../models/AgentRunRepository.js';
 import { emitProposal, emitRun, emitStep } from '../core/events.js';
 import { withRecordedVersion } from '../core/proposalVersions.js';
-import PlaygroundService from '../playground/PlaygroundService.js';
+import { testFileEdits } from './productTests.js';
 import { properties } from '../../model/connectors/properties.js';
+import { forRun } from '../core/usage.js';
+import { withModel } from '../core/llm.js';
+import { modelForScope } from '../core/modelChoice.js';
+import LineSettingsRepository from '../models/LineSettingsRepository.js';
+import { writeIn } from '../definitions/words.js';
 
 /**
  * Interactive refinement of a paused Sync auto-resolve proposal. The user chats
@@ -16,9 +21,16 @@ import { properties } from '../../model/connectors/properties.js';
  */
 export default class SyncResolveService {
   agentRunRepository = Container.get(AgentRunRepository);
-  playgroundService = Container.get(PlaygroundService);
 
-  refine = async ({ runId, userId, message }) => {
+  // (what the new plan spends on the model counts for the run: core/usage.js)
+  // (and is made with the model chosen for the run's agent: core/modelChoice.js)
+  refine = async (args) => {
+    const run = args?.runId ? await this.agentRunRepository.findById(args.runId) : null;
+    const model = run ? await modelForScope(run.agentType, run.scope ?? {}) : null;
+    return forRun(args?.runId, () => withModel(model, () => this.#refineNow(args)));
+  };
+
+  #refineNow = async ({ runId, userId, message }) => {
     if (!message || !message.trim()) throw new Error('Empty feedback message');
 
     const run = await this.agentRunRepository.findById(runId);
@@ -60,6 +72,7 @@ export default class SyncResolveService {
       detect,
       fileResolution: conflict.resolution ?? [],
       prior: { input: priorPlan, feedback: message },
+      instructions: writeIn(run.scope?.lineId ? await Container.get(LineSettingsRepository).languageOf(String(run.scope.lineId)) : 'en'),
     });
 
     if (!newPlan || !(newPlan.resolveEdits ?? []).length) {
@@ -102,7 +115,7 @@ export default class SyncResolveService {
     const sourceBranch = conflict.mr?.sourceBranch ?? properties.git?.baseBranch ?? 'bigbang';
     let testResult = null;
     try {
-      testResult = await this.playgroundService.testFileEdits({
+      testResult = await testFileEdits({
         userId,
         productId,
         branch: sourceBranch,

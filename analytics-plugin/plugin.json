@@ -37,5 +37,12 @@
         "gl": "Onde escoita o servizo REST de flamapy."
       }
     }
+  },
+  "service": {
+    "compose": "service/compose.yml",
+    "project": "linea-analytics",
+    "env": {
+      "FLAMAPY_PORT": "${FLAMAPY_PORT:-}"
+    }
   }
 }
