@@ -19,7 +19,8 @@ const exists = (base) => ['', '.js', '.vue', '/index.js'].some((ext) => fs.exist
 const specifiers = (text) => [...text.matchAll(/(?:from|import)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g)].map((m) => m[1])
 
 describe('the client of the agents plugin', () => {
-  it('has files', () => expect(files.length).toBeGreaterThan(50))
+  // (that the walk found the client at all)
+  it('has files', () => expect(files.length).toBeGreaterThan(10))
 
   it('imports only what exists', () => {
     const missing = []

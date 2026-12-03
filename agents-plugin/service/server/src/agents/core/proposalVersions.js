@@ -1,12 +1,12 @@
 /**
- * Version history for review proposals (Harvest fm_patch / Sync merge_resolution).
+ * Version history for the resolver's fixes (merge_resolution).
  *
  * Each chat-refine or restore snapshots the *previous* body into `body.versions`,
  * so the domain engineer can browse earlier proposals and revert to any of them.
  * The live state is always the top-level body; `versions` holds the prior states.
  */
 
-export const VERSIONED_KINDS = ['fm_patch', 'merge_resolution'];
+export const VERSIONED_KINDS = ['merge_resolution'];
 
 /** A body without its own version history (so snapshots don't nest unboundedly). */
 const stripVersions = (body) => {

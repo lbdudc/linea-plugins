@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import manifest from '../../../../linea/node_modules/material-icon-theme/dist/material-icons.json'
+import manifest from 'material-icon-theme/dist/material-icons.json'
 import { fileIcon, folderIcon } from '../../client/fileIconNames.js'
 
 describe('the icon of a file or a folder', () => {

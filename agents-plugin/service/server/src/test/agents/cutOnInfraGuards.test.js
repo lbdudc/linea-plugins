@@ -2,10 +2,7 @@ import { test, expect, beforeAll, afterEach, afterAll } from 'vitest';
 import { runAs } from '../../linea/actingUser.js';
 import { ProductSpecUnavailableError } from '../../model/services/ProductSpecService.js';
 import { validateProductFm } from '../../agents/sync/syncValidation.js';
-import fmConstraintAdvisorAgentDefinition from '../../agents/definitions/fmConstraintAdvisorAgent.js';
-import harvestAgentDefinition from '../../agents/definitions/harvestAgent.js';
 import syncAgentDefinition from '../../agents/definitions/syncAgent.js';
-import { FEATURE_MODEL_PATH } from '../../linea/featureModelFormat.js';
 import { setup, clear, teardown } from '../setup.js';
 import { createUser, createLine, createProduct, noFeatureSpec, setupFakeLinea, resetFakeLinea, teardownFakeLinea, fakeLinea } from '../support/world.js';
 
@@ -15,72 +12,6 @@ afterEach(clear);
 afterEach(resetFakeLinea);
 afterAll(teardown);
 afterAll(teardownFakeLinea);
-
-test('fmConstraintAdvisorAgent open-mr: cutOnInfra aborts BEFORE opening the MR — no branch, no MR created', async () => {
-  const user = await createUser('fmadvisor-cut');
-  const line = createLine({ user, name: 'FmAdvisorCutLine' });
-  createProduct({ line, spec: noFeatureSpec('FmAdvisorCutProduct') });
-
-  const openMrStep = fmConstraintAdvisorAgentDefinition.steps.find((s) => s.name === 'open-mr');
-  const ctx = {
-    lineId: String(line._id),
-    userId: user._id,
-    getProposals: () => [{
-      kind: 'fm_patch',
-      decision: 'approved',
-      target: { lineProjectId: line.repoId, lineId: String(line._id) },
-      body: {
-        constraints: [{ uvlText: 'A => B', pair: ['A', 'B'], rationale: 'test' }],
-        markdown: 'x',
-      },
-    }],
-  };
-
-  const projectBefore = fakeLinea().git.getProject(line.repoId);
-  const mrCountBefore = projectBefore.mergeRequests.size;
-  const branchCountBefore = projectBefore.branches.size;
-
-  fakeLinea().state.infra = true;
-  await expect(runAs(user._id, () => openMrStep.run(ctx))).rejects.toBeInstanceOf(ProductSpecUnavailableError);
-
-  const projectAfter = fakeLinea().git.getProject(line.repoId);
-  expect(projectAfter.mergeRequests.size).toBe(mrCountBefore);
-  expect(projectAfter.branches.size).toBe(branchCountBefore);
-});
-
-test('harvestAgent open-mr: cutOnInfra aborts BEFORE opening the MR — no branch, no MR created', async () => {
-  const user = await createUser('harvest-cut');
-  const line = createLine({ user, name: 'HarvestCutLine' });
-  createProduct({ line, spec: noFeatureSpec('HarvestCutProduct') });
-
-  const openMrStep = harvestAgentDefinition.steps.find((s) => s.name === 'open-mr');
-  const ctx = {
-    lineId: String(line._id),
-    userId: user._id,
-    getProposals: () => [{
-      kind: 'fm_patch',
-      decision: 'approved',
-      target: { lineProjectId: line.repoId, modelPath: FEATURE_MODEL_PATH },
-      body: {
-        newModelUvl: 'namespace HarvestCutLine\nfeatures\n  Root\n',
-        featureName: 'NewOptionalFeature',
-        markdown: 'x',
-        fileEdits: [],
-      },
-    }],
-  };
-
-  const projectBefore = fakeLinea().git.getProject(line.repoId);
-  const mrCountBefore = projectBefore.mergeRequests.size;
-  const branchCountBefore = projectBefore.branches.size;
-
-  fakeLinea().state.infra = true;
-  await expect(runAs(user._id, () => openMrStep.run(ctx))).rejects.toBeInstanceOf(ProductSpecUnavailableError);
-
-  const projectAfter = fakeLinea().git.getProject(line.repoId);
-  expect(projectAfter.mergeRequests.size).toBe(mrCountBefore);
-  expect(projectAfter.branches.size).toBe(branchCountBefore);
-});
 
 test('validateProductFm: cutOnInfra:true throws ProductSpecUnavailableError on an infra read failure', async () => {
   const user = await createUser('validatefm-cut-true');

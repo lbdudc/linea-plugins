@@ -28,45 +28,89 @@ export const createIndexer = ({ models, core, settings }) => {
     return delimiterTable(file ? decode(file).toString('utf8') : null, settings().delimiters);
   };
 
-  const ensure = async ({ auth, lineId, ref, force = false }) => {
-    const [info, commitSha] = await Promise.all([core.get(auth, `/lines/${lineId}/repo`), commitOf(auth, lineId, ref)]);
-    const state = await IndexState.findOne({ lineId, ref });
-    if (!force && state && state.commitSha === commitSha) return { commitSha, reused: true };
+  const INCREMENTAL_LIMIT = 200
 
-    const { maxFileKb, editableExtensions } = settings();
-    const delimiters = await delimitersOf(auth, lineId, ref);
-    const allowed = new Set((Array.isArray(editableExtensions) ? editableExtensions : String(editableExtensions).split(',')).map((e) => e.trim().toLowerCase()).filter(Boolean));
-    const paths = (await core.get(auth, `/lines/${lineId}/repo/files${queryOf({ ref })}`)).filter((p) => allowed.has(extensionOf(p)));
-    const known = new Map((await FileIndex.find({ lineId, ref }).lean()).map((row) => [row.path, row]));
-    const present = new Set(paths);
+  // what changed between two commits, or null when the host cannot say it all (unknown commit, a list it may have cut short)
+  const changedBetween = async (auth, lineId, from, to) => {
+    if (!from || from === to) return null
+    const diff = await core.get(auth, `/lines/${lineId}/repo/compare${queryOf({ from, to })}`).catch(() => null)
+    const list = Array.isArray(diff?.files) ? diff.files : null
+    if (!list || list.length >= INCREMENTAL_LIMIT) return null
+    const touched = new Set()
+    const gone = new Set()
+    for (const f of list) {
+      if (f.status === 'deleted' || f.status === 'renamed') gone.add(f.oldPath)
+      if (f.status !== 'deleted') touched.add(f.newPath)
+    }
+    return { touched, gone }
+  }
 
-    let reparsed = 0;
+  const reindex = async ({ auth, lineId, ref, force }) => {
+    const [info, commitSha] = await Promise.all([core.get(auth, `/lines/${lineId}/repo`), commitOf(auth, lineId, ref)])
+    const state = await IndexState.findOne({ lineId, ref })
+    if (!force && state && state.commitSha === commitSha) return { commitSha, reused: true }
+
+    const { maxFileKb, editableExtensions } = settings()
+    const delimiters = await delimitersOf(auth, lineId, ref)
+    const fingerprint = JSON.stringify(delimiters)
+    const sameDelimiters = state?.delimiters === fingerprint
+    const allowed = new Set((Array.isArray(editableExtensions) ? editableExtensions : String(editableExtensions).split(',')).map((e) => e.trim().toLowerCase()).filter(Boolean))
+    const editable = (p) => allowed.has(extensionOf(p))
+    const known = new Map((await FileIndex.find({ lineId, ref }).lean()).map((row) => [row.path, row]))
+    const changed = !force && state && sameDelimiters ? await changedBetween(auth, lineId, state.commitSha, commitSha) : null
+
+    let paths
+    let gone
+    if (changed) {
+      paths = [...changed.touched].filter(editable)
+      gone = [...changed.gone].filter((p) => !changed.touched.has(p) && known.has(p))
+    } else {
+      paths = (await core.get(auth, `/lines/${lineId}/repo/files${queryOf({ ref })}`)).filter(editable)
+      const present = new Set(paths)
+      gone = [...known.keys()].filter((p) => !present.has(p))
+    }
+
+    const forget = async (list) => {
+      if (!list.length) return
+      await Annotation.deleteMany({ lineId, ref, path: { $in: list } })
+      await FileIndex.deleteMany({ lineId, ref, path: { $in: list } })
+    }
+
+    let reparsed = 0
+    const tooBig = []
     await inBatches(paths, 8, async (path) => {
-      const file = await core.get(auth, `/lines/${lineId}/repo/file${queryOf({ path, ref })}`).catch(() => null);
-      if (!file) return;
-      const bytes = decode(file);
-      if (bytes.length > maxFileKb * 1024) return;
-      const previous = known.get(path);
-      if (previous && previous.blobSha === file.revision) return;
-      const regions = parseAnnotations(bytes.toString('utf8'), { delimiters: delimitersFor(path, delimiters) });
-      await Annotation.deleteMany({ lineId, ref, path });
+      const file = await core.get(auth, `/lines/${lineId}/repo/file${queryOf({ path, ref })}`).catch(() => null)
+      if (!file) return
+      const bytes = decode(file)
+      if (bytes.length > maxFileKb * 1024) { if (known.has(path)) tooBig.push(path); return }
+      const previous = known.get(path)
+      if (sameDelimiters && previous && previous.blobSha === file.revision) return
+      const regions = parseAnnotations(bytes.toString('utf8'), { delimiters: delimitersFor(path, delimiters) })
+      await Annotation.deleteMany({ lineId, ref, path })
       if (regions.length) {
         await Annotation.insertMany(regions.map((r) => ({
           lineId, ref, path, startLine: r.startLine, endLine: r.endLine, featureExpr: r.expression, features: r.features, source: 'parsed', commitSha,
-        })));
+        })))
       }
-      await FileIndex.updateOne({ lineId, ref, path }, { $set: { blobSha: file.revision, annotationCount: regions.length } }, { upsert: true });
-      reparsed += 1;
-    });
+      await FileIndex.updateOne({ lineId, ref, path }, { $set: { blobSha: file.revision, annotationCount: regions.length } }, { upsert: true })
+      reparsed += 1
+    })
 
-    const gone = [...known.keys()].filter((p) => !present.has(p));
-    if (gone.length) {
-      await Annotation.deleteMany({ lineId, ref, path: { $in: gone } });
-      await FileIndex.deleteMany({ lineId, ref, path: { $in: gone } });
-    }
-    await IndexState.updateOne({ lineId, ref }, { $set: { repositoryId: String(info.id), commitSha } }, { upsert: true });
-    return { commitSha, reused: false, reparsed, removed: gone.length };
-  };
+    await forget([...gone, ...tooBig])
+    await IndexState.updateOne({ lineId, ref }, { $set: { repositoryId: String(info.id), commitSha, delimiters: fingerprint } }, { upsert: true })
+    return { commitSha, reused: false, reparsed, removed: gone.length + tooBig.length, incremental: Boolean(changed) }
+  }
+
+  // one indexing of a line's ref at a time: two at once would both delete and insert the annotations of the same files
+  const running = new Map()
+  const ensure = ({ auth, lineId, ref, force = false }) => {
+    const key = `${lineId}|${ref}`
+    const before = running.get(key)
+    const next = (before ? before.catch(() => {}).then(() => reindex({ auth, lineId, ref, force })) : reindex({ auth, lineId, ref, force }))
+    const tracked = next.finally(() => { if (running.get(key) === tracked) running.delete(key) })
+    running.set(key, tracked)
+    return tracked
+  }
 
   /** The repository (or one branch of it) changed outside the editor. */
   const invalidate = async ({ repositoryId, branch }) => IndexState.deleteMany({ repositoryId: String(repositoryId), ...(branch ? { ref: branch } : {}) });

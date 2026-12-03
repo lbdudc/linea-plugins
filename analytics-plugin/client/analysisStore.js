@@ -23,6 +23,8 @@ export const analysisFor = (lineId) => {
       metricLoading: { satisfiable: false, deadFeatures: false },
       modelInvalid: 'init', // 'init' | 'yes' | 'no'
       unavailable: false,
+      // the feature model of each version of the line, read when the chart is cut by version
+      history: { items: [], loading: false, loaded: false },
     })
     states.set(lineId, state)
   }
@@ -122,5 +124,32 @@ export async function runMetric({ lineId, uvl, metric, mode, say, t }) {
   } finally {
     state.metricLoading[metric] = false
     c.metrics[metric] = null
+  }
+}
+
+const byVersion = (a, b) => a.version.localeCompare(b.version, undefined, { numeric: true })
+
+/** The feature model of each of the last versions of a line (`limit` of them, oldest first), once: `state.history.items = [{ version, uvl }]`. */
+export async function loadHistory(lineId, { limit = 12 } = {}) {
+  const state = analysisFor(lineId)
+  if (!api || state.history.loading || state.history.loaded) return
+  state.history.loading = true
+  try {
+    const { data: rows } = await api.get(`/lines/${lineId}/versions`)
+    const kept = rows.filter((r) => r.kept).sort(byVersion).slice(-limit)
+    const read = await Promise.all(kept.map(async (r) => {
+      try {
+        const { data } = await api.get(`/lines/${lineId}/versions/${r.version}`)
+        return data.featureModel?.content ? { version: r.version, uvl: data.featureModel.content } : null
+      } catch {
+        return null
+      }
+    }))
+    state.history.items = read.filter(Boolean).sort(byVersion)
+  } catch {
+    state.history.items = []
+  } finally {
+    state.history.loading = false
+    state.history.loaded = true
   }
 }

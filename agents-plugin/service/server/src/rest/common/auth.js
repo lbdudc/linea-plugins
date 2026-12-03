@@ -30,6 +30,8 @@ export const requireAuth = async (req, res, next) => {
   try {
     const user = await authenticate(req);
     req.userId = String(user._id);
+    req.username = user.username;
+    req.isAdmin = Boolean(user.admin);
     runAs(req.userId, () => next());
   } catch (error) {
     onError(error, req, res);
@@ -41,6 +43,8 @@ export const requireAdmin = async (req, res, next) => {
     const user = await authenticate(req);
     if (!user.admin) throw new PermissionError();
     req.userId = String(user._id);
+    req.username = user.username;
+    req.isAdmin = true;
     runAs(req.userId, () => next());
   } catch (error) {
     onError(error, req, res);

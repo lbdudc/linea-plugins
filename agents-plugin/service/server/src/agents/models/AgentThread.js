@@ -14,6 +14,8 @@ const agentThreadSchema = new mongoose.Schema(
     scope: {
       lineId: { type: mongoose.Schema.Types.ObjectId, ref: 'Line' },
       productId: { type: mongoose.Schema.Types.ObjectId, ref: 'Product' },
+      // a knowledge chat about one run, asked from that run's panel
+      runId: { type: mongoose.Schema.Types.ObjectId, ref: 'AgentRun' },
     },
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     title: { type: String },

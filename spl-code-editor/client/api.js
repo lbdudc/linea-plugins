@@ -34,7 +34,9 @@ export const repoApi = {
 export const pluginApi = {
   features: (lineId, ref) => http.get(`${PLUGIN}/lines/${encodeURIComponent(lineId)}/features`, { params: { ref } }).then((r) => r.data),
   annotate: (lineId, body) => http.post(`${PLUGIN}/lines/${encodeURIComponent(lineId)}/annotate`, body).then((r) => r.data),
-  reindex: (lineId, ref) => http.post(`${PLUGIN}/lines/${encodeURIComponent(lineId)}/reindex`, { ref, force: true }).then((r) => r.data),
+  reindex: (lineId, ref, force = false) => http.post(`${PLUGIN}/lines/${encodeURIComponent(lineId)}/reindex`, { ref, force }).then((r) => r.data),
+  models: (lineId, ref) => http.get(`${PLUGIN}/lines/${encodeURIComponent(lineId)}/models`, { params: { ref } }).then((r) => r.data),
+  checkModels: (lineId, body) => http.post(`${PLUGIN}/lines/${encodeURIComponent(lineId)}/models/check`, body).then((r) => r.data),
   tryDerivation: (lineId, body) => http.post(`${PLUGIN}/lines/${encodeURIComponent(lineId)}/try`, body).then((r) => r.data),
 }
 

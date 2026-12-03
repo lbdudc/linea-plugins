@@ -67,24 +67,6 @@ describe('captureDecision', () => {
     expect(content).toContain('verbatim'); // the 'manual' edit was taken from one side
     expect(content).toContain('accepted');
   });
-
-  it('names the change type, feature and files for a harvest fm_patch', async () => {
-    await memory.captureDecision({
-      run: { agentType: 'harvest', scope: { lineId: 'L', productId: 'P' }, _id: 'r2' },
-      proposal: {
-        kind: 'fm_patch',
-        body: { changeType: 'extend-existing-feature', featureName: 'Logging', fileEdits: [{ path: 'src/platform/log.js' }] },
-      },
-      decision: 'rejected',
-      writeMode: 'run',
-    });
-
-    const { content } = added[0];
-    expect(content).toContain('extend-existing-feature');
-    expect(content).toContain('Logging');
-    expect(content).toContain('log.js');
-    expect(content).toContain('rejected');
-  });
 });
 
 describe('captureRunOutcome', () => {
@@ -105,33 +87,19 @@ describe('captureRunOutcome', () => {
     expect(content).toContain('api.js');
     expect(content).toContain('update');
   });
-});
 
-describe('captureDisposition', () => {
-  it('writes a line-scoped lesson for a dismissal, and returns its id', async () => {
-    const id = await memory.captureDisposition({
-      lineId: 'L',
-      signature: 'sig1',
-      state: 'dismissed',
-      reason: 'product-specific styling',
-      files: ['src/theme.css', 'src/Header.vue'],
-      suggestedType: 'extend-existing-feature',
-    });
-
-    expect(added).toHaveLength(1);
-    const { content, scope, kind, agentType } = added[0];
-    expect(id).toBe(added[0]._id);
-    expect(kind).toBe('lesson');
-    expect(agentType).toBe('harvest');
-    expect(scope).toEqual({ lineId: 'L', productId: null });
-    expect(content).toContain('theme.css');
-    expect(content).toContain('product-specific styling');
-    expect(content).toMatch(/do not re-propose/i);
-  });
-
-  it('does not write a lesson for a snooze', async () => {
-    const id = await memory.captureDisposition({ lineId: 'L', signature: 'sig2', state: 'snoozed' });
-    expect(id).toBeNull();
-    expect(added).toHaveLength(0);
+  it('says what each of the four agents did', async () => {
+    const outcome = async (run) => {
+      added.length = 0;
+      await memory.captureRunOutcome({ run: { scope: { lineId: 'L', productId: 'P' }, _id: 'r', ...run }, writeMode: 'run' });
+      return added[0].content;
+    };
+    expect(await outcome({ agentType: 'harvester', input: { mrNumber: 7, mrTitle: 'CSV export' }, result: { verdict: 'feature', issue: { number: 12, title: 'Offer CSV export' } } }))
+      .toBe('Harvester judged !7 "CSV export" a feature for the line and opened issue #12 "Offer CSV export".');
+    expect(await outcome({ agentType: 'product-updater', result: { mergeRequest: 9, clean: ['A'], broken: [{ product: 'B', outcome: 'conflicts' }] } }))
+      .toBe('Product updater took line change !9 to the products: 1 updated cleanly, broke: B (conflicts).');
+    expect(await outcome({ agentType: 'spl-evolver', result: { issue: { number: 4, title: 'Dark mode' }, mergeRequest: { number: 21 } } }))
+      .toBe('SPL evolver opened !21 for #4 "Dark mode".');
   });
 });
+

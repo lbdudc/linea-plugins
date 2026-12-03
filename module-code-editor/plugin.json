@@ -1,0 +1,34 @@
+{
+  "id": "module-code-editor",
+  "name": {
+    "en": "Module code editor",
+    "es": "Editor de código de módulos",
+    "gl": "Editor de código de módulos"
+  },
+  "version": "0.1.0",
+  "description": {
+    "en": "Edit the code of a module in the browser, see how the product changes with models of its metamodels, and follow its code insertion points.",
+    "es": "Edita en el navegador el código de un módulo, mira cómo cambia el producto con instancias de sus metamodelos y sigue sus puntos de inserción de código (CIP).",
+    "gl": "Edita no navegador o código dun módulo, mira como cambia o produto con instancias dos seus metamodelos e segue os seus puntos de inserción de código (CIP)."
+  },
+  "icon": "pi-code",
+  "requires": {
+    "linea": "^1.0.0",
+    "hostApi": "^1.0.0"
+  },
+  "client": "client/index.js",
+  "settings": {
+    "maxFileKb": {
+      "type": "number",
+      "default": 512,
+      "min": 1,
+      "max": 8192,
+      "public": true,
+      "label": {
+        "en": "Largest editable file (KB)",
+        "es": "Tamaño máximo de fichero editable (KB)",
+        "gl": "Tamaño máximo de ficheiro editable (KB)"
+      }
+    }
+  }
+}

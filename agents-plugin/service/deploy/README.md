@@ -29,12 +29,11 @@ curl localhost:3001/api/agents/health      # 200 {"status":"ok",...}
 ## Conectarlo con LINEA
 
 - En LINEA, activa **Agentes** en la vista **Plugins**: aparece la pestaña y las páginas llaman a este servicio a través del servidor de LINEA.
-- **Eventos** (una generación con conflictos lanza el resolutor de sync): LINEA los manda a `AGENTS_URL/api/events` mientras el plugin está
-  activo, firmados con `EVENT_WEBHOOK_SECRET` (el mismo aquí). Sin esto agents sigue funcionando; el barrido de reconciliación
-  (`SYNC_RECONCILE_INTERVAL_MS`) recoge los conflictos que no llegaron.
-- **Pushes** (Harvest al hacer push directo a `main` de un producto): llegan como el evento `git:pushed` de LINEA, la misma vía que las generaciones.
-  Para el host `local` LINEA los oye solo; para GitLab o GitHub LINEA necesita su propio `PUBLIC_URL` y `GIT_WEBHOOK_SECRET`, y agents le pide, como `BOT_USER`,
-  que registre el hook de cada producto (al arrancar y cada `PUSH_HOOK_SYNC_INTERVAL_MS`, 6 h). Agents no sabe qué host hay detrás.
+- **Eventos**: LINEA manda sus pushes (`git:pushed`) a `AGENTS_URL/api/events` mientras el plugin está activo, firmados con
+  `EVENT_WEBHOOK_SECRET` (el mismo aquí). Un push a `main` de un producto pone en marcha al Harvester; uno a `main` de la línea, al Product
+  updater. Para el host `local` LINEA los oye solo; para GitLab o GitHub LINEA necesita su propio `PUBLIC_URL` y `GIT_WEBHOOK_SECRET`.
+- **Sin eventos** los agentes siguen funcionando: miran por su cuenta, como `BOT_USER`, cada cuánto diga la configuración de cada línea
+  (en sus páginas: también qué issues toman los evolvers y sus revisiones), y cuando alguien se lo pide. `AGENTS_SCHEDULER=off` lo apaga.
 
 ## Puertos y contenedores
 

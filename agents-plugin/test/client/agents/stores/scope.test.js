@@ -3,9 +3,9 @@ import { createRouter, createMemoryHistory } from 'vue-router';
 
 // the pages of the agents are under /agents in LINEA, and the scope is theirs alone
 const rutas = [
-  { path: '/agents', name: 'flujo', component: { template: '<div/>' } },
-  { path: '/agents/actividad', name: 'actividad', component: { template: '<div/>' } },
-  { path: '/agents/memoria', name: 'memoria', component: { template: '<div/>' } },
+  { path: '/agents', name: 'agentes', component: { template: '<div/>' } },
+  { path: '/agents/harvester', name: 'harvester', component: { template: '<div/>' } },
+  { path: '/agents/spl-evolver', name: 'spl-evolver', component: { template: '<div/>' } },
   { path: '/lines', name: 'lineas-de-linea', component: { template: '<div/>' } },
 ];
 
@@ -58,7 +58,7 @@ describe('ámbito de agentes', () => {
   it('cambiar de sección conserva la línea aunque el enlace no lleve query', async () => {
     const { scope, router } = await cargarScope('/agents?lineId=L1');
 
-    await router.push('/agents/actividad');
+    await router.push('/agents/harvester');
     await tick();
 
     expect(scope.lineId).toBe('L1');
@@ -70,7 +70,7 @@ describe('ámbito de agentes', () => {
     scope.setScope({ lineId: null });
     await tick();
 
-    await router.push('/agents/memoria');
+    await router.push('/agents/spl-evolver');
     await tick();
 
     expect(scope.lineId).toBeNull();

@@ -13,6 +13,10 @@
       "path": "spl-code-editor"
     },
     {
+      "id": "module-code-editor",
+      "path": "module-code-editor"
+    },
+    {
       "id": "mcp-plugin",
       "path": "mcp-plugin"
     }

@@ -32,14 +32,13 @@ const stepSchema = new mongoose.Schema(
  */
 const proposalSchema = new mongoose.Schema(
   {
-    // git_comment | merge_resolution | spec_patch | fm_patch | platform_patch
+    // merge_resolution (the resolver's fix) | git_comment (its advice)
     kind: { type: String, required: true },
-    // Name of the run step that produced this proposal (stepDef.name) — lets
-    // rerunStep find and drop exactly the proposals a rewound step re-creates.
+    // Name of the run step that produced this proposal (stepDef.name).
     stepName: { type: String },
     target: { type: mongoose.Schema.Types.Mixed },
     body: { type: mongoose.Schema.Types.Mixed },
-    // product | line — caps autonomy (line writes are never auto-applied)
+    // product | line: what the write reaches
     blastRadius: { type: String, default: 'product' },
     // Why the approval gate paused for a human: blast_radius | critical | ambiguous | mode.
     // Null/absent when the proposal auto-applied. Surfaced as the Inbox "why" chip.
@@ -60,7 +59,7 @@ const agentRunSchema = new mongoose.Schema(
       productId: { type: mongoose.Schema.Types.ObjectId, ref: 'Product' },
     },
     trigger: {
-      // manual | git_push | scheduled | parent_run
+      // manual | git_push | scheduled | parent_run | issue-action (a person acted on the issue from the Agents pages)
       kind: { type: String, default: 'manual' },
       payload: { type: mongoose.Schema.Types.Mixed },
     },
@@ -72,13 +71,21 @@ const agentRunSchema = new mongoose.Schema(
     steps: { type: [stepSchema], default: [] },
     proposals: { type: [proposalSchema], default: [] },
     result: { type: mongoose.Schema.Types.Mixed },
+    // what it spent on the model, as the model counts it (core/usage.js adds to it call by call)
+    usage: {
+      inputTokens: { type: Number, default: 0 },
+      outputTokens: { type: Number, default: 0 },
+      cacheReadTokens: { type: Number, default: 0 },
+      cacheWriteTokens: { type: Number, default: 0 },
+      calls: { type: Number, default: 0 },
+      // in dollars, of the calls to models with a price (core/models.js)
+      cost: { type: Number },
+    },
+    // the models that answered it (ids of core/models.js), as it went
+    models: { type: [String], default: undefined },
     error: { type: String },
     // cursor into the agent definition's step list, for resume after a pause
     cursor: { type: Number, default: 0 },
-    // Explicit autonomy override for this run: manual | semi | automatic.
-    // When set (stamped from plan_approval decisionMeta or passed from spawnChild),
-    // the ApprovalGate uses this instead of the saved AgentPolicy mode.
-    autonomyMode: { type: String, default: null },
     threadId: { type: mongoose.Schema.Types.ObjectId, ref: 'AgentThread' },
     parentRunId: { type: mongoose.Schema.Types.ObjectId, ref: 'AgentRun' },
     // Set on a source run when it is folded into a merged harvest run (status →

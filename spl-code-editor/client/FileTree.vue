@@ -8,8 +8,9 @@ const props = defineProps({
   current: { type: String, default: null },
   changes: { type: Object, default: () => ({}) },
   depth: { type: Number, default: 0 },
+  selectedFolder: { type: String, default: null },
 })
-const emit = defineEmits(['open', 'rename', 'remove'])
+const emit = defineEmits(['open', 'rename', 'remove', 'select-folder'])
 const collapsed = ref(new Set())
 const toggle = (path) => {
   const next = new Set(collapsed.value)
@@ -24,9 +25,10 @@ const mark = (path) => props.changes[path]?.action
     <li v-for="node in nodes" :key="node.path" role="treeitem">
       <div
         class="tree__row"
-        :class="{ 'tree__row--current': node.path === current, 'tree__row--deleted': mark(node.path) === 'delete' }"
+        :class="{ 'tree__row--current': node.path === current, 'tree__row--deleted': mark(node.path) === 'delete', 'tree__row--folder-selected': node.folder && node.path === selectedFolder }"
         :style="{ paddingLeft: `${8 + depth * 14}px` }"
-        @click="node.folder ? toggle(node.path) : emit('open', node.path)"
+        :data-test="node.folder ? 'tree-folder' : 'tree-file'"
+        @click="node.folder ? (toggle(node.path), emit('select-folder', node.path)) : emit('open', node.path)"
       >
         <img v-if="iconUrl({ folder: node.folder, name: node.name, open: !collapsed.has(node.path) })" class="tree__icon" :src="iconUrl({ folder: node.folder, name: node.name, open: !collapsed.has(node.path) })" alt="" aria-hidden="true" draggable="false">
         <i v-else class="pi tree__icon tree__icon--pi" :class="node.folder ? (collapsed.has(node.path) ? 'pi-folder' : 'pi-folder-open') : 'pi-file'" aria-hidden="true" />
@@ -39,8 +41,8 @@ const mark = (path) => props.changes[path]?.action
       </div>
       <SplFileTree
         v-if="node.folder && !collapsed.has(node.path)"
-        :nodes="node.children" :current="current" :changes="changes" :depth="depth + 1"
-        @open="emit('open', $event)" @rename="emit('rename', $event)" @remove="emit('remove', $event)"
+        :nodes="node.children" :current="current" :changes="changes" :depth="depth + 1" :selected-folder="selectedFolder"
+        @open="emit('open', $event)" @rename="emit('rename', $event)" @remove="emit('remove', $event)" @select-folder="emit('select-folder', $event)"
       />
     </li>
   </ul>
@@ -51,6 +53,7 @@ const mark = (path) => props.changes[path]?.action
 .tree__row { display: flex; align-items: center; gap: 6px; padding-top: 3px; padding-bottom: 3px; padding-right: 6px; cursor: pointer; color: var(--p-text-color); }
 .tree__row:hover { background: var(--p-content-hover-background); }
 .tree__row--current { background: var(--p-highlight-background, var(--p-content-hover-background)); font-weight: 500; }
+.tree__row--folder-selected { box-shadow: inset 2px 0 0 var(--p-primary-color); background: var(--p-content-hover-background); }
 .tree__row--deleted .tree__name { text-decoration: line-through; opacity: 0.55; }
 .tree__icon { flex: none; width: 16px; height: 16px; object-fit: contain; }
 .tree__icon--pi { font-size: 12px; width: auto; color: var(--p-text-muted-color); }

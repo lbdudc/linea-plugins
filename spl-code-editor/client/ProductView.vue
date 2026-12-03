@@ -1,23 +1,24 @@
 <script setup>
-// The product as it came out, whole, one line at a time. Rest the mouse on a line and a card says where it comes from (the line of the
-// annotated template) and why it is there (the conditions around it and the value they had); click it to keep the card. From the other
-// side, the line of the template the cursor is on says which lines of the product it wrote, or what kept it out. Next to the product,
-// an optional panel (the slot) holds what changes it: features and values, changed on the fly.
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
-import { outputRows, explainRow, explainSource } from './provenance.js'
+import { useI18n } from 'vue-i18n'
+import { outputRows, explainRow, explainSource, featuresOfCondition } from './provenance.js'
 
 const props = defineProps({
-  output: { type: Object, required: true }, // { content, provenance }
+  output: { type: Object, required: true },
   templateText: { type: String, default: '' },
-  sourceLine: { type: Number, default: 0 }, // the line of the template the cursor is on
+  sourceLine: { type: Number, default: 0 },
   colors: { type: Function, default: () => ({}) },
   featureStats: { type: Object, default: () => ({ on: 0, total: 0 }) },
   valueStats: { type: Object, default: () => ({ count: 0, changed: 0 }) },
+  lineText: { type: Function, default: null },
+  lineShort: { type: Function, default: null },
+  origin: { type: Function, default: null },
 })
 const emit = defineEmits(['jump', 'highlight', 'toggle-feature'])
+const { t } = useI18n({ useScope: 'global' })
+const tr = (key, params) => t(`splCodeEditor.${key}`, params ?? {})
 
-// features and values open as drop-downs over the product: they take no room from it
-const menu = ref('') // '' | 'features' | 'values'
+const menu = ref('')
 const toggleMenu = (name) => { menu.value = menu.value === name ? '' : name }
 const menuOut = (event) => { if (!event.currentTarget.contains(event.relatedTarget)) menu.value = '' }
 
@@ -27,7 +28,6 @@ const rows = computed(() => (provenance.value ? outputRows(props.output.content,
 const sourceLines = computed(() => props.templateText.split('\n'))
 const snippet = (n) => (sourceLines.value[n - 1] ?? '').trim().slice(0, 120)
 
-// what is looked at: the line the mouse is resting on, a line that was clicked (kept), or the line of the template the cursor is on
 const hover = ref(0)
 const pinned = ref(0)
 const atTop = ref(false)
@@ -42,7 +42,6 @@ const enter = (row, event) => {
   const area = main.value?.getBoundingClientRect()
   enterTimer = setTimeout(() => {
     hover.value = row.n
-    // the card goes to the other half so it never covers the line it explains
     atTop.value = area ? box.top + box.height / 2 > area.top + area.height / 2 : false
     if (!pinned.value) emit('highlight', lines(row))
   }, 90)
@@ -52,13 +51,13 @@ const leave = () => {
   leaveTimer = setTimeout(() => { hover.value = 0; if (!pinned.value) emit('highlight', []) }, 220)
 }
 const keep = () => clearTimeout(leaveTimer)
-const click = (row) => {
+const click = (row, event) => {
   pinned.value = pinned.value === row.n ? 0 : row.n
-  if (pinned.value) { emit('highlight', lines(row)); if (row.sources[0]) emit('jump', row.sources[0].line) } else emit('highlight', [])
+  const onCode = !event?.detail || Boolean(event.target?.closest?.('.pv__code'))
+  if (pinned.value) { emit('highlight', lines(row)); if (row.sources[0] && onCode) emit('jump', row.sources[0].line) } else emit('highlight', [])
 }
 const unpin = () => { pinned.value = 0; hover.value = 0; emit('highlight', []) }
 watch(() => props.output, () => { pinned.value = 0; hover.value = 0 })
-// when the layout moves under a resting mouse nothing says it left: a resize lets go of what was being looked at
 const letGo = () => { if (!pinned.value) { hover.value = 0; emit('highlight', []) } }
 onMounted(() => window.addEventListener('resize', letGo))
 onBeforeUnmount(() => { clearTimeout(enterTimer); clearTimeout(leaveTimer); window.removeEventListener('resize', letGo) })
@@ -67,7 +66,6 @@ const rowExplain = computed(() => {
   const row = rows.value[shown.value - 1]
   return row && provenance.value ? { row, ...explainRow(row, provenance.value, active.value) } : null
 })
-// a line that wrote nothing and was kept out by nothing has nothing to say
 const sourceExplain = computed(() => {
   if (shown.value || !provenance.value || !props.sourceLine) return null
   const explained = { line: props.sourceLine, ...explainSource(props.sourceLine, rows.value, provenance.value, active.value) }
@@ -76,7 +74,6 @@ const sourceExplain = computed(() => {
 const litRows = computed(() => new Set(sourceExplain.value?.produced ?? []))
 const hasCard = computed(() => Boolean(rowExplain.value || sourceExplain.value))
 
-// the lines the cursor's line wrote come into view
 const listBox = ref(null)
 watch(litRows, (set) => { if (set.size) listBox.value?.querySelector('.pv__row--lit')?.scrollIntoView({ block: 'nearest' }) })
 
@@ -84,94 +81,123 @@ const LIMIT = 2500
 const showAll = ref(false)
 const visible = computed(() => (showAll.value ? rows.value : rows.value.slice(0, LIMIT)))
 const innermost = (row) => { const id = [...row.whyIds].sort((a, b) => (provenance.value.whys[b]?.length ?? 0) - (provenance.value.whys[a]?.length ?? 0))[0]; const chain = provenance.value.whys[id] ?? []; return chain[chain.length - 1] ?? null }
+const rowFeatures = (row) => {
+  const id = [...row.whyIds].sort((a, b) => (provenance.value.whys[b]?.length ?? 0) - (provenance.value.whys[a]?.length ?? 0))[0]
+  const names = []
+  for (const item of provenance.value.whys[id] ?? []) for (const name of featuresOfCondition(item.condition)) if (!names.includes(name)) names.push(name)
+  return names.map((name) => ({ name, on: active.value.has(name) }))
+}
+const lineLabel = (n) => (props.lineText ? props.lineText(n) : tr('pv_template_line', { n }))
+const lineNum = (n) => (props.lineShort ? props.lineShort(n) : String(n))
+const origins = computed(() => {
+  const out = new Map()
+  if (!props.origin) return out
+  let last = null
+  for (const row of visible.value) {
+    const origin = props.origin(row)
+    if (!origin) {
+      if (last) out.set(row.n, { ...last, first: false })
+      continue
+    }
+    const style = { '--pv-bar': origin.color, '--pv-tint': `${origin.color}38` }
+    const tagStyle = { color: '#fff', borderColor: origin.color, background: origin.color }
+    const entry = { ...origin, style, tagStyle }
+    out.set(row.n, { ...entry, first: origin.key !== last?.key })
+    last = entry
+  }
+  return out
+})
 const valueWord = (v) => (v === 'true' ? 'true' : v === 'false' ? 'false' : '')
 </script>
 
 <template>
-  <div v-if="!provenance" class="pv__empty" data-test="pv-empty">{{ $t('splCodeEditor.pv_none') }}</div>
+  <div v-if="!provenance" class="pv__empty" data-test="pv-empty">{{ tr('pv_none') }}</div>
   <div v-else class="pv" data-test="product-view">
     <div class="pv__bar">
-      <span class="pv__muted">{{ $t('splCodeEditor.pv_count', { n: rows.length }) }}</span>
+      <span class="pv__muted">{{ tr('pv_count', { n: rows.length }) }}</span>
       <span class="pv__barextra"><slot name="bar" /></span>
       <span v-if="$slots.config && (featureStats.total || valueStats.count)" class="pv__menu" @focusout="menuOut" @keydown.esc="menu = ''">
-        <button type="button" class="pv__tweakbtn" :class="{ 'pv__tweakbtn--on': menu === 'config', 'pv__tweakbtn--changed': valueStats.changed }" :aria-expanded="menu === 'config'" data-test="pv-config-toggle" @click="toggleMenu('config')"><i class="pi pi-sliders-h" aria-hidden="true" /> {{ $t('splCodeEditor.config_tab') }}<i v-if="valueStats.changed" class="pv__dot" aria-hidden="true" /> <i class="pi pi-angle-down" aria-hidden="true" /></button>
+        <button type="button" class="pv__tweakbtn" :class="{ 'pv__tweakbtn--on': menu === 'config', 'pv__tweakbtn--changed': valueStats.changed }" :aria-expanded="menu === 'config'" data-test="pv-config-toggle" @click="toggleMenu('config')"><i class="pi pi-sliders-h" aria-hidden="true" /> {{ tr('config_tab') }}<i v-if="valueStats.changed" class="pv__dot" aria-hidden="true" /> <i class="pi pi-angle-down" aria-hidden="true" /></button>
         <div v-if="menu === 'config'" class="pv__pop pv__pop--config" data-test="pv-config" tabindex="-1"><slot name="config" /></div>
       </span>
     </div>
     <div class="pv__body">
       <div ref="main" class="pv__main">
-        <!-- the product, whole -->
-        <div ref="listBox" class="pv__rows" role="listbox" :aria-label="$t('splCodeEditor.pv_title')" data-test="pv-rows">
-          <button v-for="r in visible" :key="r.n" type="button" role="option" :aria-selected="pinned === r.n" class="pv__row" :class="{ 'pv__row--on': shown === r.n, 'pv__row--pinned': pinned === r.n, 'pv__row--lit': litRows.has(r.n), 'pv__row--empty': !r.text.trim() }" data-test="pv-row" @mouseenter="enter(r, $event)" @mouseleave="leave" @focus="enter(r, $event)" @blur="leave" @click="click(r)">
-            <span class="pv__n">{{ r.n }}</span>
-            <span class="pv__src" :title="r.sources.map((s) => s.line).join(', ')"><i class="pi pi-arrow-left" aria-hidden="true" />{{ r.sources.length ? lines(r).slice(0, 2).join(',') : '·' }}</span>
-            <span class="pv__text">{{ r.text || ' ' }}</span>
-            <span v-if="r.values.length" class="pv__tag pv__tag--value" :title="r.values.join(' · ')">=</span>
-            <span v-if="innermost(r)" class="pv__cond" :class="innermost(r).kind === 'else' || innermost(r).value === 'true' ? 'pv__cond--on' : ''">{{ innermost(r).kind === 'else' ? 'else' : innermost(r).kind === 'block' ? '↻' : (innermost(r).condition ?? '').slice(0, 22) }}</span>
-          </button>
-          <button v-if="!showAll && rows.length > LIMIT" type="button" class="pv__more" @click="showAll = true">{{ $t('splCodeEditor.debug_more') }}</button>
+        <div ref="listBox" class="pv__rows" role="listbox" :aria-label="tr('pv_title')" data-test="pv-rows">
+          <template v-for="r in visible" :key="r.n">
+            <div v-if="origins.get(r.n)?.first" class="pv__originrow" :style="origins.get(r.n).style"><span class="pv__origin" :style="origins.get(r.n).tagStyle">{{ origins.get(r.n).label }}</span></div>
+            <button type="button" role="option" :aria-selected="pinned === r.n" class="pv__row" :style="origins.get(r.n)?.style" :class="[{ 'pv__row--tinted': origins.has(r.n) }, { 'pv__row--on': shown === r.n, 'pv__row--pinned': pinned === r.n, 'pv__row--lit': litRows.has(r.n), 'pv__row--empty': !r.text.trim() }]" data-test="pv-row" @mouseenter="enter(r, $event)" @mouseleave="leave" @focus="enter(r, $event)" @blur="leave" @click="click(r, $event)">
+              <span class="pv__n">{{ r.n }}</span>
+              <span class="pv__src" :title="lines(r).map(lineLabel).join(', ')"><i class="pi pi-arrow-left" aria-hidden="true" />{{ r.sources.length ? lines(r).slice(0, 2).map(lineNum).join(',') : '·' }}</span>
+              <span class="pv__text"><span class="pv__code">{{ r.text || ' ' }}</span></span>
+              <span v-if="r.values.length" class="pv__tag pv__tag--value" :title="r.values.join(' · ')">=</span>
+              <span v-if="rowFeatures(r).length" class="pv__rowfeats" :title="rowFeatures(r).map((f) => f.name).join(' › ')"><span v-for="f in rowFeatures(r).slice(-2)" :key="f.name" class="pv__rowfeat" :class="f.on ? 'pv__rowfeat--on' : 'pv__rowfeat--off'"><i class="pv__fdot" :style="colors(f.name)" />{{ f.name }}</span><span v-if="rowFeatures(r).length > 2" class="pv__muted">+{{ rowFeatures(r).length - 2 }}</span></span>
+              <span v-else-if="innermost(r)" class="pv__cond" :class="innermost(r).kind === 'else' || innermost(r).value === 'true' ? 'pv__cond--on' : ''">{{ innermost(r).kind === 'else' ? 'else' : innermost(r).kind === 'block' ? '↻' : (innermost(r).condition ?? '').slice(0, 22) }}</span>
+              <span v-else />
+            </button>
+          </template>
+          <button v-if="!showAll && rows.length > LIMIT" type="button" class="pv__more" @click="showAll = true">{{ tr('debug_more') }}</button>
         </div>
 
-        <!-- why: floats over the other half of the list, so it never takes room from it -->
         <section v-if="hasCard" class="pv__card" :class="{ 'pv__card--top': atTop, 'pv__card--pinned': pinned }" data-test="pv-card" aria-live="polite" @mouseenter="keep" @mouseleave="leave">
           <div class="pv__cardtools">
-            <span v-if="pinned" class="pv__pin"><i class="pi pi-thumbtack" aria-hidden="true" /> {{ $t('splCodeEditor.pv_pinned') }}</span>
-            <button v-if="pinned" type="button" class="pv__x" :title="$t('splCodeEditor.pv_unpin')" :aria-label="$t('splCodeEditor.pv_unpin')" data-test="pv-close" @click="unpin"><i class="pi pi-times" /></button>
+            <span v-if="pinned" class="pv__pin"><i class="pi pi-thumbtack" aria-hidden="true" /> {{ tr('pv_pinned') }}</span>
+            <button v-if="pinned" type="button" class="pv__x" :title="tr('pv_unpin')" :aria-label="tr('pv_unpin')" data-test="pv-close" @click="unpin"><i class="pi pi-times" /></button>
           </div>
           <template v-if="rowExplain">
-            <p class="pv__title"><i class="pi pi-search" aria-hidden="true" /> {{ $t('splCodeEditor.pv_line', { n: rowExplain.row.n }) }}<code>{{ rowExplain.row.text.trim().slice(0, 80) }}</code></p>
-            <p class="pv__h">{{ $t('splCodeEditor.pv_comes_from') }}</p>
+            <p class="pv__title"><i class="pi pi-search" aria-hidden="true" /> {{ tr('pv_line', { n: rowExplain.row.n }) }}<code>{{ rowExplain.row.text.trim().slice(0, 80) }}</code></p>
+            <p class="pv__h">{{ tr('pv_comes_from') }}</p>
             <ul class="pv__list">
               <li v-for="(s, i) in rowExplain.sources" :key="i">
-                <button type="button" class="pv__line" data-test="pv-source" @click="emit('jump', s.line)">{{ $t('splCodeEditor.pv_template_line', { n: s.line }) }}</button>
+                <button type="button" class="pv__line" data-test="pv-source" @click="emit('jump', s.line)">{{ lineLabel(s.line) }}</button>
                 <template v-if="s.kind === 'value'"><span class="pv__tag pv__tag--value">=</span><code>{{ s.expr }}</code> → <code class="pv__val">{{ s.value }}</code></template>
-                <template v-else><span class="pv__tag">{{ $t('splCodeEditor.pv_text') }}</span><code>{{ snippet(s.line) }}</code></template>
+                <template v-else><span class="pv__tag">{{ tr('pv_text') }}</span><code>{{ snippet(s.line) }}</code></template>
               </li>
             </ul>
-            <p class="pv__h">{{ $t('splCodeEditor.pv_because') }}</p>
-            <p v-if="!rowExplain.decisions.length" class="pv__muted" data-test="pv-always">{{ $t('splCodeEditor.pv_always') }}</p>
+            <p class="pv__h">{{ tr('pv_because') }}</p>
+            <p v-if="!rowExplain.decisions.length" class="pv__muted" data-test="pv-always">{{ tr('pv_always') }}</p>
             <ol v-else class="pv__chain" data-test="pv-chain">
               <li v-for="(d, i) in rowExplain.decisions" :key="i" :style="{ marginLeft: `${i * 12}px` }">
-                <button type="button" class="pv__line" @click="emit('jump', d.line)">{{ $t('splCodeEditor.pv_template_line', { n: d.line }) }}</button>
+                <button type="button" class="pv__line" @click="emit('jump', d.line)">{{ lineLabel(d.line) }}</button>
                 <template v-if="d.kind === 'if' || d.kind === 'elseif'">
                   <span class="pv__tag" :class="d.value === 'true' ? 'pv__tag--on' : 'pv__tag--off'">{{ d.kind === 'if' ? 'if' : 'else if' }} {{ valueWord(d.value) }}</span>
                   <code>{{ d.condition }}</code>
                 </template>
-                <template v-else-if="d.kind === 'else'"><span class="pv__tag pv__tag--on">else</span><span class="pv__muted">{{ $t('splCodeEditor.pv_else_because') }}</span></template>
-                <template v-else><span class="pv__tag">{{ $t('splCodeEditor.pv_loop') }}</span></template>
+                <template v-else-if="d.kind === 'else'"><span class="pv__tag pv__tag--on">else</span><span class="pv__muted">{{ tr('pv_else_because') }}</span></template>
+                <template v-else><span class="pv__tag">{{ tr('pv_loop') }}</span></template>
                 <span v-if="d.features?.length" class="pv__feats">
-                  <button v-for="f in d.features" :key="f.name" type="button" class="pv__feat" :class="f.on ? 'pv__feat--on' : 'pv__feat--off'" :title="f.on ? $t('splCodeEditor.pv_turn_off', { name: f.name }) : $t('splCodeEditor.pv_turn_on', { name: f.name })" data-test="pv-feature" @click="emit('toggle-feature', f.name)"><i class="sce__dot" :style="colors(f.name)" />{{ f.name }} {{ f.on ? '✓' : '✗' }}</button>
+                  <button v-for="f in d.features" :key="f.name" type="button" class="pv__feat" :class="f.on ? 'pv__feat--on' : 'pv__feat--off'" :title="f.on ? tr('pv_turn_off', { name: f.name }) : tr('pv_turn_on', { name: f.name })" data-test="pv-feature" @click="emit('toggle-feature', f.name)"><i class="pv__fdot" :style="colors(f.name)" />{{ f.name }} {{ f.on ? '✓' : '✗' }}</button>
                 </span>
                 <div v-if="d.after?.length" class="pv__after">
-                  <span class="pv__muted">{{ $t('splCodeEditor.pv_before') }}</span>
+                  <span class="pv__muted">{{ tr('pv_before') }}</span>
                   <span v-for="a in d.after" :key="a.marker" class="pv__afteritem">
-                    <button type="button" class="pv__line" @click="emit('jump', a.line)">{{ $t('splCodeEditor.pv_template_line', { n: a.line }) }}</button>
+                    <button type="button" class="pv__line" @click="emit('jump', a.line)">{{ lineLabel(a.line) }}</button>
                     <code>{{ a.condition }}</code> <span class="pv__tag pv__tag--off">false</span>
-                    <button v-for="f in a.features" :key="f.name" type="button" class="pv__feat" :class="f.on ? 'pv__feat--on' : 'pv__feat--off'" @click="emit('toggle-feature', f.name)"><i class="sce__dot" :style="colors(f.name)" />{{ f.name }} {{ f.on ? '✓' : '✗' }}</button>
+                    <button v-for="f in a.features" :key="f.name" type="button" class="pv__feat" :class="f.on ? 'pv__feat--on' : 'pv__feat--off'" @click="emit('toggle-feature', f.name)"><i class="pv__fdot" :style="colors(f.name)" />{{ f.name }} {{ f.on ? '✓' : '✗' }}</button>
                   </span>
                 </div>
               </li>
             </ol>
           </template>
           <template v-else-if="sourceExplain">
-            <p class="pv__title"><i class="pi pi-code" aria-hidden="true" /> {{ $t('splCodeEditor.pv_template_line', { n: sourceExplain.line }) }}<code>{{ snippet(sourceExplain.line) }}</code></p>
+            <p class="pv__title"><i class="pi pi-code" aria-hidden="true" /> {{ lineLabel(sourceExplain.line) }}<code>{{ snippet(sourceExplain.line) }}</code></p>
             <template v-if="sourceExplain.produced.length">
-              <p class="pv__h">{{ $t('splCodeEditor.pv_wrote') }}</p>
+              <p class="pv__h">{{ tr('pv_wrote') }}</p>
               <p class="pv__wrote"><button v-for="n in sourceExplain.produced.slice(0, 40)" :key="n" type="button" class="pv__line" data-test="pv-wrote" @click="click(rows[n - 1])">{{ n }}</button><span v-if="sourceExplain.produced.length > 40" class="pv__muted">…</span></p>
             </template>
             <template v-else-if="sourceExplain.blockedBy">
-              <p class="pv__h pv__h--bad">{{ $t('splCodeEditor.pv_not_written') }}</p>
+              <p class="pv__h pv__h--bad">{{ tr('pv_not_written') }}</p>
               <p class="pv__because" data-test="pv-blocked">
-                <button type="button" class="pv__line" @click="emit('jump', sourceExplain.blockedBy.startLine)">{{ $t('splCodeEditor.pv_template_line', { n: sourceExplain.blockedBy.startLine }) }}</button>
+                <button type="button" class="pv__line" @click="emit('jump', sourceExplain.blockedBy.startLine)">{{ lineLabel(sourceExplain.blockedBy.startLine) }}</button>
                 <template v-if="sourceExplain.blockedBy.kind === 'if' || sourceExplain.blockedBy.kind === 'elseif'"><span class="pv__tag pv__tag--off">{{ sourceExplain.blockedBy.kind === 'if' ? 'if' : 'else if' }} false</span><code>{{ sourceExplain.blockedBy.condition }}</code></template>
-                <template v-else-if="sourceExplain.blockedBy.kind === 'else'"><span class="pv__tag pv__tag--off">else</span><span class="pv__muted">{{ $t('splCodeEditor.pv_else_skipped', { n: sourceExplain.blockedBy.previous?.startLine }) }}</span></template>
-                <template v-else><span class="pv__tag pv__tag--off">{{ $t('splCodeEditor.pv_loop') }}</span><span class="pv__muted">{{ $t('splCodeEditor.pv_loop_empty') }}</span></template>
+                <template v-else-if="sourceExplain.blockedBy.kind === 'else'"><span class="pv__tag pv__tag--off">else</span><span class="pv__muted">{{ tr('pv_else_skipped', { n: sourceExplain.blockedBy.previous?.startLine }) }}</span></template>
+                <template v-else><span class="pv__tag pv__tag--off">{{ tr('pv_loop') }}</span><span class="pv__muted">{{ tr('pv_loop_empty') }}</span></template>
                 <span v-if="sourceExplain.blockedBy.features?.length" class="pv__feats">
-                  <button v-for="f in sourceExplain.blockedBy.features" :key="f.name" type="button" class="pv__feat" :class="f.on ? 'pv__feat--on' : 'pv__feat--off'" :title="f.on ? $t('splCodeEditor.pv_turn_off', { name: f.name }) : $t('splCodeEditor.pv_turn_on', { name: f.name })" @click="emit('toggle-feature', f.name)"><i class="sce__dot" :style="colors(f.name)" />{{ f.name }} {{ f.on ? '✓' : '✗' }}</button>
+                  <button v-for="f in sourceExplain.blockedBy.features" :key="f.name" type="button" class="pv__feat" :class="f.on ? 'pv__feat--on' : 'pv__feat--off'" :title="f.on ? tr('pv_turn_off', { name: f.name }) : tr('pv_turn_on', { name: f.name })" @click="emit('toggle-feature', f.name)"><i class="pv__fdot" :style="colors(f.name)" />{{ f.name }} {{ f.on ? '✓' : '✗' }}</button>
                 </span>
               </p>
             </template>
-            <p v-else class="pv__muted">{{ sourceExplain.isMarker ? $t('splCodeEditor.pv_marker') : $t('splCodeEditor.pv_nothing') }}</p>
+            <p v-else class="pv__muted">{{ sourceExplain.isMarker ? tr('pv_marker') : tr('pv_nothing') }}</p>
           </template>
         </section>
       </div>
@@ -226,7 +252,7 @@ const valueWord = (v) => (v === 'true' ? 'true' : v === 'false' ? 'false' : '')
 .pv__seg button { border: 0; background: transparent; padding: 3px 10px; font-size: 12px; cursor: pointer; color: var(--p-text-muted-color); }
 .pv__seg--on { background: var(--p-highlight-background, var(--p-content-hover-background)) !important; color: var(--p-text-color) !important; font-weight: 600; }
 .pv__rows { display: flex; flex-direction: column; flex: 1; min-height: 120px; overflow: auto; font-family: var(--font-mono, monospace); }
-.pv__row { display: grid; grid-template-columns: 38px 46px minmax(0, 1fr) auto auto; align-items: center; gap: 6px; border: 0; border-bottom: 1px solid transparent; background: transparent; padding: 1px 8px 1px 0; text-align: left; color: var(--p-text-color); cursor: pointer; font-size: 12px; }
+.pv__row { display: grid; grid-template-columns: 38px 58px minmax(0, 1fr) auto auto; align-items: center; gap: 6px; border: 0; border-bottom: 1px solid transparent; background: transparent; padding: 1px 8px 1px 0; text-align: left; color: var(--p-text-color); cursor: default; font-size: 12px; }
 .pv__row:hover { background: var(--p-content-hover-background); }
 .pv__row--on { background: var(--p-highlight-background, var(--p-content-hover-background)); box-shadow: inset 3px 0 0 var(--p-primary-color); }
 .pv__row--pinned { box-shadow: inset 4px 0 0 var(--p-primary-color); font-weight: 600; }
@@ -235,10 +261,22 @@ const valueWord = (v) => (v === 'true' ? 'true' : v === 'false' ? 'false' : '')
 .pv__src { font-size: 10.5px; color: var(--p-primary-color); white-space: nowrap; }
 .pv__src i { font-size: 8px; margin-right: 2px; }
 .pv__text { white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.pv__code { cursor: pointer; }
+.pv__code:hover { text-decoration: underline; text-decoration-color: var(--p-primary-color); text-underline-offset: 2px; }
 .pv__cond { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--p-red-500, #dc2626); border: 1px solid currentColor; border-radius: 999px; padding: 0 6px; opacity: 0.8; }
 .pv__cond--on { color: var(--p-green-600, #16a34a); }
+.pv__rowfeats { display: inline-flex; align-items: center; gap: 4px; max-width: 220px; overflow: hidden; font-family: var(--p-font-family, inherit); }
+.pv__rowfeat { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 10.5px; padding: 0 6px; border: 1px solid var(--p-content-border-color); border-radius: 999px; }
+.pv__rowfeat--on { color: var(--p-text-color); }
+.pv__rowfeat--off { color: var(--p-text-muted-color); text-decoration: line-through; }
+.pv__fdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.pv__originrow { padding: 5px 8px 3px 92px; margin-top: 6px; background: var(--pv-tint); box-shadow: inset 6px 0 0 var(--pv-bar); border-top: 2px solid var(--pv-bar); }
+.pv__originrow:first-child { margin-top: 0; }
+.pv__row--tinted:not(.pv__row--on):not(.pv__row--pinned):not(.pv__row--lit) { background: var(--pv-tint); box-shadow: inset 6px 0 0 var(--pv-bar); }
+.pv__row--tinted:not(.pv__row--on):not(.pv__row--pinned):not(.pv__row--lit):hover { background: var(--p-content-hover-background); }
+.pv__origin { display: inline-block; padding: 0 6px; border: 1px solid var(--p-content-border-color); border-radius: 4px; font-family: var(--p-font-family, inherit); font-size: 10px; font-weight: 600; vertical-align: 1px; }
 .pv__more { border: 0; background: transparent; color: var(--p-primary-color); padding: 6px; cursor: pointer; font-size: 12px; }
-.pv__decision { display: flex; align-items: center; gap: 8px; border: 0; background: transparent; padding-top: 4px; padding-bottom: 4px; padding-right: 8px; text-align: left; color: var(--p-text-color); cursor: pointer; font-size: 12px; }
+.pv__decision { display: flex; align-items: center; gap: 8px; border: 0; background: transparent; padding-top: 4px; padding-bottom: 4px; padding-right: 8px; text-align: left; color: var(--p-text-color); cursor: default; font-size: 12px; }
 .pv__decision:hover { background: var(--p-content-hover-background); }
 .pv__condtext { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pv__wroteN { font-size: 11px; color: var(--p-text-muted-color); white-space: nowrap; }

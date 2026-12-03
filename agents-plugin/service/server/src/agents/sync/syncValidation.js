@@ -4,7 +4,7 @@ import ProductRepository from '../../model/repositories/ProductRepository.js';
 import LineService from '../../model/services/LineService.js';
 import ProductSpecService, { ProductSpecUnavailableError } from '../../model/services/ProductSpecService.js';
 import { loadFeatureModel, normalizeFeatureSelection } from '../tools/splContext.js';
-import { validateModelAgainstProducts } from '../tools/harvest.js';
+import { validateModelAgainstProducts } from '../tools/lineModel.js';
 
 /**
  * Validate a product's current feature selection against the line's feature model,

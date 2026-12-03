@@ -33,11 +33,6 @@ function setCachedFm(lineId, value) {
   fmCache.set(lineId, { value, expiresAt: Date.now() + FM_CACHE_TTL_MS });
 }
 
-export function invalidateFmCache(lineId) {
-  if (lineId) fmCache.delete(lineId);
-  else fmCache.clear();
-}
-
 /** The text of a feature model file, normalised: what to parse, and what to show or analyse as the model's source. */
 export const featureModelText = (file) => {
   const raw =
@@ -50,21 +45,6 @@ export const featureModelText = (file) => {
 };
 
 export const buildFeatureModel = (file) => parseFeatureModel({ content: featureModelText(file), type: fmType(file.featureModelType) });
-
-/**
- * Load the line's parsed feature model from a specific branch (no cache).
- * Used by the changeset plan step to read the proposed FM from a working branch.
- * Returns { model, modelStr, type }.
- */
-export const loadFeatureModelFromBranch = async ({ lineId, userId, branch }) => {
-  const { lineProjectId } = await lineAccess({ lineId, userId });
-  const line = await lineService().findLineById({ id: lineId, userId });
-  const type = 'UVL';
-  const raw = await readFeatureModelUvl({ lineProjectId, lineId, userId, ref: branch });
-  const content = normalizeUvl({ uvl: raw });
-  const model = parseFeatureModel({ content, type });
-  return { line, model, modelStr: content, type };
-};
 
 /**
  * Load the line's parsed feature model (plus its text form and type). Used by

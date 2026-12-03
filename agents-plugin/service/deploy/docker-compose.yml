@@ -1,6 +1,13 @@
 # linea-agents' service (the agents-plugin of LINEA), deployed on its own: its own database, no login, no web of its own. People use the
 # agents in LINEA's pages; LINEA's server calls this one with a key they share (AGENTS_SERVICE_KEY), and this one reaches LINEA only
 # through LINEA's REST API (LINEA_API_URL), so LINEA can run, or not, without it. Configure with deploy/.env (see .env.example).
+# What every service does with its logs: a few files of 10 MB, so a long-running deployment does not fill the disk
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   mongo:
     image: mongo:8.2
@@ -9,21 +16,22 @@ services:
     networks: [agents-network]
     volumes:
       - agents-mongo-data:/data/db
+    logging: *logging
+    healthcheck:
+      # the replica set is made by this very check (a single node, rs.initiate is idempotent): healthy once there is a primary
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - |
+          try { if (db.hello().isWritablePrimary) quit(0); } catch (e) {}
+          try { rs.status(); } catch (e) { try { rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "mongo:27017" }] }); } catch (e2) {} }
+          quit(1);
+      interval: 3s
+      timeout: 5s
+      retries: 40
     restart: unless-stopped
-
-  mongo-init-replica:
-    image: mongo:8.2
-    container_name: agents-mongo-init
-    depends_on: [mongo]
-    entrypoint: >
-      bash -c "
-      until mongosh --host mongo --eval 'db.runCommand({ ping: 1 })'; do sleep 2; done;
-      mongosh --host mongo /scripts/initiate-replica-set.js
-      "
-    volumes:
-      - ./initiate-replica-set.js:/scripts/initiate-replica-set.js
-    networks: [agents-network]
-    restart: "no"
 
   embeddings:
     container_name: agents-embeddings
@@ -34,6 +42,7 @@ services:
     volumes:
       - agents-embeddings-data:/data        # cache downloaded model weights
     networks: [agents-network]
+    logging: *logging
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:80/health"]
@@ -78,11 +87,18 @@ services:
     networks: [agents-network]
     depends_on:
       mongo:
-        condition: service_started
-      mongo-init-replica:
-        condition: service_started
+        condition: service_healthy
       embeddings:
         condition: service_healthy
+    # node is not PID 1: `docker stop` reaches it as the signal it handles, instead of waiting out the grace time to kill it
+    init: true
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:3001/api/agents/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     restart: unless-stopped
 
 networks:

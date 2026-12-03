@@ -18,8 +18,6 @@ export default class LineService {
     }
   };
 
-  findEnrolledLines = async ({ userId }) => linea.get('/api/lines/enrolled', { userId });
-
   /**
    * The feature model of a line as a file in UVL (what the analysis works on), the shape agents has always read it in:
    * `{ content, encoding, featureModelType }`.
@@ -42,20 +40,6 @@ export default class LineService {
       throw error;
     }
   };
-
-  /** Saves the feature model (given as UVL) on `main`; LINEA checks it and raises the version when it changed. */
-  saveFeatureModel = async ({ id, userId, content, bump = 'minor' }) => {
-    const text = await toLineaFeatureModel({ lineId: id, userId, uvl: content });
-    return linea.put(`/api/lines/${id}/model`, { content: text, bump }, { userId });
-  };
-
-  /** Commits files to a plan branch. */
-  commitToPlanBranch = async ({ id, userId, branch, actions, message }) =>
-    linea.post(`/api/lines/${id}/plan-branch/commits`, { branch, actions, message }, { userId });
-
-  /** Merges a plan branch into main. Resolves `{ merged, conflicts, mrIid }`. */
-  mergePlanBranch = async ({ id, userId, branch, title }) =>
-    linea.post(`/api/lines/${id}/plan-branch/merge`, { branch, title }, { userId, timeoutMs: 200_000 });
 }
 
 Container.set(LineService, new LineService());
